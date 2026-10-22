@@ -84,6 +84,13 @@ func scan(dir string, patterns []*regexp2.Regexp) (found Scan, err error) {
 			err = redactError(err, patterns)
 		}
 	}()
+	if _, err := inEvidence(dir, ""); err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			found.Unread = filepath.Base(dir)
+			return found, nil
+		}
+		return found, err
+	}
 	renames := []string{}
 	type opened struct {
 		path string
@@ -98,6 +105,9 @@ func scan(dir string, patterns []*regexp2.Regexp) (found Scan, err error) {
 		}
 	}()
 	visit := func(path, name string, entry fs.DirEntry) error {
+		if filepath.Dir(path) == dir && entry.Type()&fs.ModeSymlink != 0 && (name == "stdout" || name == "stderr" || name == "exit") {
+			return fs.ErrPermission
+		}
 		if entry.IsDir() {
 			info, err := entry.Info()
 			if err != nil || info.Mode().Perm()&0o500 == 0o500 {
@@ -188,6 +198,40 @@ func scan(dir string, patterns []*regexp2.Regexp) (found Scan, err error) {
 		}
 	}
 	return found, nil
+}
+
+// realDirectory checks the directory itself, never a link's target.
+func realDirectory(path string) (fs.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fs.ErrPermission
+	}
+	return info, nil
+}
+
+// inDirectory checks a directory and one of verilex's own records without following a link.
+func inDirectory(dir, name string) (fs.FileInfo, error) {
+	info, err := realDirectory(dir)
+	if err != nil || name == "" {
+		return info, err
+	}
+	info, err = os.Lstat(filepath.Join(dir, name))
+	if err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		return nil, fs.ErrPermission
+	}
+	return info, err
+}
+
+// inEvidence checks every component from the run directory to an evidence record. Other
+// evidence links keep the scan's existing contract, but verilex's own records never follow one.
+func inEvidence(evidence, name string) (fs.FileInfo, error) {
+	if _, err := inDirectory(filepath.Dir(evidence), filepath.Base(evidence)); err != nil {
+		return nil, err
+	}
+	return inDirectory(evidence, name)
 }
 
 // scanFile redacts the secrets in one file the walk found and reports whether it held any. A

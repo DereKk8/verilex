@@ -5,6 +5,7 @@ package runner
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,8 +20,22 @@ import (
 // step's children are left running, because launch and refresh start the instance. When a
 // process of the word does not stop, execute still records the exit and returns errLeftover.
 func execute(argv []string, evidence string, env []string, timeout int, stdin string, alone bool) (*int, error) {
-	if err := os.MkdirAll(evidence, 0700); err != nil {
+	if _, err := inDirectory(filepath.Dir(evidence), filepath.Base(evidence)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, fs.ErrPermission) {
+			return ptr(2), nil
+		}
 		return nil, err
+	}
+	if err := os.Mkdir(evidence, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+	for _, name := range []string{"", "stdout", "stderr"} {
+		if _, err := inEvidence(evidence, name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if errors.Is(err, fs.ErrPermission) {
+				return ptr(2), nil
+			}
+			return nil, err
+		}
 	}
 	out, err := os.Create(filepath.Join(evidence, "stdout"))
 	if err != nil {
@@ -101,9 +116,9 @@ func execute(argv []string, evidence string, env []string, timeout int, stdin st
 			return nil, lingering
 		}
 	}
-	// A step that replaced its evidence directory with a link points outside the evidence.
-	// Write nothing there; the scan names the directory and makes the step inconclusive.
-	if info, err := os.Lstat(evidence); err != nil || !info.IsDir() {
+	// A step may have replaced its run directory, evidence directory or exit with a link.
+	// Write nothing through it; the scan names the unreadable evidence.
+	if _, err := inEvidence(evidence, "exit"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return code, lingering
 	}
 	text := "timeout\n"
@@ -129,6 +144,9 @@ const (
 // tryLock takes an advisory lock on path without waiting; it returns errBusy while another
 // process holds a lock that conflicts. The kernel drops the lock when the holder's process ends.
 func tryLock(path string, mode int) (func(), error) {
+	if _, err := inDirectory(filepath.Dir(path), filepath.Base(path)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
@@ -146,6 +164,9 @@ func tryLock(path string, mode int) (func(), error) {
 // locked reports whether a process holds the lock at path exclusively. A missing lock file
 // means no process does.
 func locked(path string) bool {
+	if _, err := inDirectory(filepath.Dir(path), filepath.Base(path)); err != nil {
+		return false
+	}
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return false

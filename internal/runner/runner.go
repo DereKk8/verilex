@@ -138,7 +138,7 @@ func (e Refused) Unwrap() error { return e.Err }
 // or on the kept one the plan continues, and the steps the plan skips reuse their proof.
 func (r *Run) Execute(p Plan, opts Options) (Record, error) {
 	defer r.release()
-	defer os.RemoveAll(r.record.pycache())
+	defer r.record.removePycache()
 	r.record.Rerun, r.record.Ticket, r.keep = p.Rerun, opts.Ticket, opts.Keep
 	if p.kept == nil && p.Skipped() {
 		return r.reuse(p.entries, p.stamps)
@@ -286,7 +286,7 @@ func (r *Run) drive(p Plan) error {
 		r.stop(verdict.Inconclusive, "launch exited "+exitText(frame.Exit))
 		return nil
 	}
-	data, err := os.ReadFile(filepath.Join(frame.Evidence, "stdout"))
+	data, err := readStdout(frame.Evidence)
 	if err != nil {
 		return err
 	}
@@ -452,10 +452,10 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 	return WordRecord{lingered: lingering, Word: step.Word.Name, Args: step.Argv, Provides: step.Provides, Implements: step.Word.Implements, Proves: step.Word.Proves(), Entry: step.Word.Entry, Verdict: judged.Verdict, Reported: judged.Reported, Reason: judged.Reason, Observation: judged.Observation, Detail: judged.Detail, Exit: code, Seconds: math.RoundToEven(time.Since(started).Seconds()*100) / 100, Evidence: evidence}, nil
 }
 
-// readStdout refuses a report outside the evidence. The scan names a replaced directory.
+// readStdout refuses links from the run directory down to stdout; the scan names the refusal.
 func readStdout(evidence string) ([]byte, error) {
-	if info, err := os.Lstat(evidence); err != nil || !info.IsDir() {
-		return nil, fs.ErrPermission
+	if _, err := inEvidence(evidence, "stdout"); err != nil {
+		return nil, err
 	}
 	return os.ReadFile(filepath.Join(evidence, "stdout"))
 }
@@ -526,7 +526,7 @@ func Cleanup(project dictionary.Project, record *Record, dir string) error {
 }
 
 func cleanup(project dictionary.Project, record *Record, dir string, env Env) error {
-	defer os.RemoveAll(record.pycache())
+	defer record.removePycache()
 	evidence := filepath.Join(dir, "frame-cleanup")
 	code, err := execute([]string{project.Frame("cleanup")}, evidence, environment(project, record, evidence, env), frameTimeout, "", false)
 	if err != nil {
@@ -563,7 +563,7 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 	}
 	kept := true
 	for _, word := range live(record.Words) {
-		info, err := os.Stat(filepath.Join(word.Evidence, "stdout"))
+		info, err := inEvidence(word.Evidence, "stdout")
 		if err != nil || info.IsDir() {
 			kept = false
 		}
@@ -666,6 +666,12 @@ func environment(project dictionary.Project, record *Record, evidence string, ch
 
 // pycache is where Python keeps the bytecode of a run's frame steps and words.
 func (r Record) pycache() string { return filepath.Join(r.Dir, "pycache") }
+
+func (r Record) removePycache() {
+	if _, err := realDirectory(r.Dir); err == nil {
+		os.RemoveAll(r.pycache())
+	}
+}
 
 // owner is the run that launched a record's instance; frame steps and words see it as VERILEX_RUN.
 func (r Record) owner() string {

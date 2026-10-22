@@ -194,19 +194,21 @@ func LedgerDir(project dictionary.Project) string {
 }
 
 func Save(dir string, record *Record) error {
+	if _, err := realDirectory(dir); err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, "run.json.tmp")
-	if err = os.WriteFile(tmp, append(data, '\n'), 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filepath.Join(dir, "run.json"))
+	return swap(filepath.Join(dir, "run.json"), append(data, '\n'), 0600)
 }
 
 func ReadRecord(path string) (Record, error) {
 	var record Record
+	if _, err := inDirectory(filepath.Dir(path), filepath.Base(path)); err != nil {
+		return record, err
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return record, err

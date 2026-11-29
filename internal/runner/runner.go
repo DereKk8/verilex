@@ -402,8 +402,9 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 		return WordRecord{}, err
 	}
 	started := time.Now()
-	code, err := execute(append([]string{step.Word.Run()}, step.Argv...), evidence, environment(r.project, &r.record, evidence, r.env), step.Word.Timeout, string(stdin))
-	if err != nil {
+	code, err := execute(append([]string{step.Word.Run()}, step.Argv...), evidence, environment(r.project, &r.record, evidence, r.env), step.Word.Timeout, string(stdin), true)
+	lingering := errors.Is(err, errLeftover)
+	if err != nil && !lingering {
 		return WordRecord{}, err
 	}
 	// The report is judged as the word wrote it, because redacting two secret keys alike would
@@ -431,6 +432,10 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 	if hidden && found.Leak == "" {
 		found.Leak = "stdout"
 	}
+	if lingering {
+		judged.Verdict = verdict.Inconclusive
+		judged.Reason = errLeftover.Error()
+	}
 	if cause := found.Cause(); cause != "" {
 		judged.Verdict = verdict.Inconclusive
 		judged.Reason = cause
@@ -440,7 +445,7 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 
 func (r *Run) frame(step, label string) (Frame, error) {
 	evidence := filepath.Join(r.record.Dir, "frame-"+label)
-	code, err := execute([]string{r.project.Frame(step)}, evidence, environment(r.project, &r.record, evidence, r.env), frameTimeout, "")
+	code, err := execute([]string{r.project.Frame(step)}, evidence, environment(r.project, &r.record, evidence, r.env), frameTimeout, "", false)
 	if err != nil {
 		return Frame{}, err
 	}
@@ -484,7 +489,7 @@ func Cleanup(project dictionary.Project, record *Record, dir string) error {
 func cleanup(project dictionary.Project, record *Record, dir string, env Env) error {
 	defer os.RemoveAll(record.pycache())
 	evidence := filepath.Join(dir, "frame-cleanup")
-	code, err := execute([]string{project.Frame("cleanup")}, evidence, environment(project, record, evidence, env), frameTimeout, "")
+	code, err := execute([]string{project.Frame("cleanup")}, evidence, environment(project, record, evidence, env), frameTimeout, "", false)
 	if err != nil {
 		return err
 	}

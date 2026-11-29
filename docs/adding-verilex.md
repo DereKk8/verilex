@@ -63,6 +63,8 @@ A word without a claim lists the feature-map sections it implements instead (`im
 {"verdict": "blocked", "detail": "the store is locked by another process"}
 ```
 
+A word's processes end with it. When `run` exits or its `timeout` ends, verilex kills every process the word left running before it reads the evidence, so nothing the word started can change that evidence afterwards. That covers a process in the word's session or process group and one that carries the word's `VERILEX_EVIDENCE` in its environment, so a daemon that forks twice into a session of its own ends too. A process that leaves the session and also drops `VERILEX_EVIDENCE` from its environment is out of reach. Anything that must outlive a word, such as the product's server, belongs in `launch`, whose processes keep running until `cleanup`. A process that verilex may not stop, such as a setuid program, makes the step `inconclusive` with `a process the word started did not stop`. verilex lists a word's processes on Linux and macOS; on another system it cannot, so a run ends `inconclusive` at its first word.
+
 ## A complete example
 
 `tests/fixtures/tally/` is a complete example: a made-up inventory CLI, its verification skill, and its `.verilex/` directory with claims and the words that prove them.

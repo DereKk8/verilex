@@ -13,8 +13,12 @@ import (
 	"time"
 )
 
-// execute isolates a process group so a timeout also stops the word's children.
-func execute(argv []string, evidence string, env []string, timeout int, stdin string) (*int, error) {
+// execute runs a frame step or a word in a session of its own, so a timeout also stops its
+// children. With alone set, as for a word, execute returns only once no process the word started
+// is left (see stopLeftovers), so none can change the evidence after verilex reads it. A frame
+// step's children are left running, because launch and refresh start the instance. When a
+// process of the word does not stop, execute still records the exit and returns errLeftover.
+func execute(argv []string, evidence string, env []string, timeout int, stdin string, alone bool) (*int, error) {
 	if err := os.MkdirAll(evidence, 0700); err != nil {
 		return nil, err
 	}
@@ -62,6 +66,12 @@ func execute(argv []string, evidence string, env []string, timeout int, stdin st
 		}
 		<-finished
 	}
+	var lingering error
+	if alone {
+		if lingering = stopLeftovers(cmd.Process.Pid, "VERILEX_EVIDENCE="+evidence); lingering != nil && !errors.Is(lingering, errLeftover) {
+			return nil, lingering
+		}
+	}
 	text := "timeout\n"
 	if code != nil {
 		text = fmt.Sprintf("%d\n", *code)
@@ -69,7 +79,7 @@ func execute(argv []string, evidence string, env []string, timeout int, stdin st
 	if err = os.WriteFile(filepath.Join(evidence, "exit"), []byte(text), 0600); err != nil {
 		return nil, err
 	}
-	return code, nil
+	return code, lingering
 }
 
 // errBusy means another verilex process holds a run's lock.

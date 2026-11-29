@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "summary": "Kills every process a word or the run leaves running before verilex trusts the evidence, and scans frame evidence again at cleanup.",
+  "files": [
+    {
+      "path": "internal/runner/execute.go",
+      "summary": "Runs a word and, for words only, stops its leftover processes before the exit file is written.",
+      "annotations": [
+        {
+          "newRange": [69, 74],
+          "summary": "execute calls stopLeftovers for a word after it exits or times out, before any evidence is read.",
+          "rationale": "Frame steps pass alone=false, because launch and refresh start the instance and it must keep running. errLeftover still lets the exit be recorded, so word() can judge the step inconclusive instead of not run. Proved by tests/leftover_test.go, which fails on main.",
+          "author": "fm/verilex-fix-87"
+        }
+      ]
+    },
+    {
+      "path": "internal/runner/leftover.go",
+      "summary": "Owns the kill loop shared by Linux and macOS.",
+      "annotations": [
+        {
+          "newRange": [1, 72],
+          "summary": "stopLeftovers kills the group, then rescans until no process in the session, group or with the marker can run.",
+          "rationale": "A process that forks between a scan and a kill inherits the marker or session, so the next pass finds it. EPERM counts as still running, so a setuid child ends in errLeftover after 2 seconds. Leader 1 is refused because kill(-1) signals every process of the user. A process that leaves the session and drops VERILEX_EVIDENCE is out of reach; this is documented.",
+          "author": "fm/verilex-fix-87"
+        }
+      ]
+    },
+    {
+      "path": "internal/runner/leftover_darwin.go",
+      "summary": "Lists a word's processes on macOS through kern.proc.all, getsid and kern.procargs2.",
+      "annotations": [
+        {
+          "newRange": [1, 57],
+          "summary": "leftovers matches process group, session, or a NUL-delimited marker string in the procargs2 buffer.",
+          "rationale": "macOS has no subreaper, so the inherited VERILEX_EVIDENCE entry is the only way to find a double-forked daemon. Checked locally only with GOOS=darwin go vet and staticcheck; the test-macos CI job is the first real run.",
+          "author": "fm/verilex-fix-87"
+        }
+      ]
+    },
+    {
+      "path": "internal/runner/leftover_linux.go",
+      "summary": "Lists a word's processes on Linux from /proc with four readers.",
+      "annotations": [
+        {
+          "newRange": [1, 124],
+          "summary": "leftovers reads stat for group and session, and environ only for this user's processes, with raw syscalls.",
+          "rationale": "os.ReadFile cost about 11.7 ms per scan of 670 processes; raw syscalls and four readers bring it to about 2.4 ms (BenchmarkLeftovers), because each word pays one scan.",
+          "author": "fm/verilex-fix-87"
+        }
+      ]
+    },
+    {
+      "path": "internal/runner/runner.go",
+      "summary": "Maps a lingering process to an inconclusive word and adds the cleanup-time kill and frame rescan.",
+      "annotations": [
+        {
+          "newRange": [496, 503],
+          "summary": "cleanup kills every process carrying the run's VERILEX_RUN once the instance is torn down.",
+          "rationale": "A server that launch left behind could write a token into frame-launch/stdout after the frame scan, and the run stayed green; reproduced with verify-verilex on main. Every frame step and word gets VERILEX_RUN, so the marker covers what the run started and nothing else.",
+          "author": "fm/verilex-fix-87"
+        },
+        {
+          "newRange": [557, 592],
+          "summary": "rescanFrames scans the evidence of every frame step on the instance again, following Continues back to the launch.",
+          "rationale": "Frame evidence is small, so the second scan is cheap. Word evidence is not rescanned, because a word's own processes are already dead; the docs tell words never to hand VERILEX_EVIDENCE to the instance.",
+          "author": "fm/verilex-fix-87"
+        }
+      ]
+    },
+    {
+      "path": "internal/cli/cli.go",
+      "summary": "Makes verilex cleanup report a run it turned inconclusive.",
+      "annotations": [
+        {
+          "newRange": [509, 514],
+          "summary": "cleanup prints the new verdict and reason and exits 2 when tearing down turned the run inconclusive.",
+          "rationale": "Before, a kept run that cleanup turned inconclusive printed only cleanup: done with exit 0, so the caller kept trusting an earlier green. Proved by TestCleanupOfKeptRunFindsLateSecretInFrameEvidence.",
+          "author": "fm/verilex-fix-87"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "summary": "Brings the verify-verilex skill up to date with main: proven map corrections, new attack scenarios from real bugs, and harness fixes.",
+  "files": [
+    {
+      "path": ".cursor/skills/verify-verilex/scripts/cleanup",
+      "summary": "Session teardown now survives read-only evidence and reports a session it could not remove.",
+      "annotations": [
+        {"newRange": [27, 31], "summary": "cleanup restores write bits before rm and exits 1 with FAIL when the session directory still exists.", "rationale": "Issue #88: a word that left chmod 555 evidence made rm fail, yet cleanup printed removed and exited 0, leaving a stuck session. Reproduced on main, then re-driven with the fix: a 555 tree is removed (exit 0) and an unshare-owned tree prints FAIL (exit 1). chmod -R does not follow symlinks, so nothing outside the session changes.", "author": "fm/verilex-maintain-verify"},
+        {"newRange": [17, 20], "summary": "cleanup lists kept runs with the session XDG_CONFIG_HOME and reports a failed verilex runs instead of hiding it.", "rationale": "The old 2>/dev/null skipped teardown of kept instances silently if runs failed. Not reproduced live; the success path was re-driven on 16 sessions.", "author": "fm/verilex-maintain-verify"}
+      ]
+    },
+    {
+      "path": ".cursor/skills/verify-verilex/scripts/capture",
+      "summary": "vx refuses inputs it could never honour before it creates an evidence directory.",
+      "annotations": [
+        {"newRange": [7, 9], "summary": "capture refuses a label with characters other than letters, digits, '.', '_' or '-', a leading dot, or over 200 characters.", "rationale": "Because mkdir failed for a reason other than a name collision, the numbering loop spun forever: timeout 5 \"$S/vx\" bad/label true exited 124 on main. With the fix it exits 2 at once. Every label in SKILL.md and features/ matches the rule (grep checked).", "author": "fm/verilex-maintain-verify"},
+        {"newRange": [21, 26], "summary": "The VX_INSTANCE check moved before evidence creation, so a refused call leaves no numbered directory without an exit file.", "rationale": "Pure reorder; the canary word self-skill-session and all live drives passed after it.", "author": "fm/verilex-maintain-verify"}
+      ]
+    },
+    {
+      "path": ".cursor/skills/verify-verilex/scripts/launch",
+      "summary": "launch treats an empty --bin as a bad path and removes a half-made session on failure.",
+      "annotations": [
+        {"newRange": [23, 24], "summary": "An ERR trap removes the session and evidence directories when the build or copy fails.", "rationale": "A failed go build used to leave a session with no session file, which cleanup refuses. Verified with a fake failing go on PATH: exit 1 and no new directories under TMPDIR.", "author": "fm/verilex-maintain-verify"}
+      ]
+    },
+    {
+      "path": ".cursor/skills/verify-verilex/features/verdicts.md",
+      "summary": "Adds the no-verdict honesty row and three evidence-scan scenarios from open issues.",
+      "annotations": [
+        {"newRange": [67, 68], "summary": "New scenarios for a read-only evidence root (#86) and a late background writer (#87); both are safe: broken on main.", "rationale": "Driven live: the cp -a 555 root gives 1 not run with an internal permission cause, and the late child leaves an unredacted token in late.txt after a green run. Product fixes belong to separate PRs.", "author": "fm/verilex-maintain-verify"},
+        {"newRange": [84, 84], "summary": "New scenario for a token after lower-case =3d, safe: broken today while =3D holds.", "rationale": "Driven live on e780279: =3d stayed green with the token in env.txt (issue #82 D1).", "author": "fm/verilex-maintain-verify"}
+      ]
+    },
+    {
+      "path": ".cursor/skills/verify-verilex/features/onboard.md",
+      "summary": "Corrects the defect-drift restore result.",
+      "annotations": [
+        {"newRange": [60, 60], "summary": "After the restore, item-put stays drift-suspect until it is onboarded again; the map claimed no drift.", "rationale": "Reproduced live: check printed 1 of 4 admitted drift-suspect naming item-put, and no drift only after onboard item-put.", "author": "fm/verilex-maintain-verify"}
+      ]
+    }
+  ]
+}

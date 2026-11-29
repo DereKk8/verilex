@@ -55,7 +55,7 @@ Preconditions:
   Restore `U` and `P`.
 - **Refused.** Run `"$S/vx" tk-refused-runs-before verilex runs`. Run `printf 'intent: prove the store opens empty\neffort: turbo\n' > "$T/bad.yaml"`. Then run `"$S/vx" tk-bad-ticket verilex ticket "$T/bad.yaml"`, `"$S/vx" tk-bad-plan verilex plan --ticket "$T/bad.yaml" "$C"` and `"$S/vx" tk-bad-run verilex run --ticket "$T/bad.yaml" "$C"`. Each prints stderr `verilex: refused: ticket $T/bad.yaml: effort: "turbo" is not one of minimal, low, medium, high, xhigh, max` and exits `2`.
 - **Refused, other fields.** Each exits `2` with the stderr shown:
-  - `printf 'intent: prove the store opens empty\nefort: max\n' > "$T/typo.yaml"`, then `"$S/vx" tk-typo verilex run --ticket "$T/typo.yaml" 'store-open'`: `verilex: refused: ticket $T/typo.yaml: efort: unknown field; expected one of intent, diff, profile, harness, model, effort, token_budget, time_budget`.
+  - `printf 'intent: prove the store opens empty\nefort: max\n' > "$T/typo.yaml"`, then `"$S/vx" tk-typo verilex run --ticket "$T/typo.yaml" 'store-open'`: `verilex: refused: ticket $T/typo.yaml: efort: unknown field; expected one of intent, diff, profile, harness, model, effort, token_budget, time_budget, judge_model`.
   - `printf 'model: claude-opus-5-5\n' > "$T/empty.yaml"`, then `"$S/vx" tk-empty verilex plan --ticket "$T/empty.yaml" 'store-open'`: `verilex: refused: ticket $T/empty.yaml: intent or diff: a ticket names at least one`.
   - `printf 'intent: x\nprofile: weekly\n' > "$T/weekly.yaml"`, then `"$S/vx" tk-unknown-profile verilex ticket "$T/weekly.yaml"`: `verilex: refused: ticket $T/weekly.yaml: profile: no profile named weekly in $P or $U`.
   - `sed -i 's/model: claude-haiku-4-5/model: claude haiku/' "$P"`, then `"$S/vx" tk-bad-profiles verilex run --ticket "$T/quick.yaml" 'store-open'`: `verilex: refused: $P: profiles.quick-verify.model: must be a plain name without spaces, not "claude haiku"`. Restore `P`.
@@ -80,6 +80,7 @@ Preconditions:
 
   Run `"$S/vx" tk-snapshot-before "$PWD/.cursor/skills/verify-verilex/scripts/snapshot" "$S"`. Start both runs together and wait for both: `MET="$S/met" "$S/vx" tk-concurrent-quick verilex run --ticket "$T/quick.yaml" 'store-open | store-met' & MET="$S/met" "$S/vx" tk-concurrent-deep verilex run --ticket "$T/deep.yaml" 'store-open | store-met' & wait`. Each prints `green: 2 green; run <RUN>` (`<Q>` and `<D>`) and exits `0`.
 - **Concurrent, second view.** Run `"$S/vx" tk-met ls -A "$S/met"`: exactly `<Q>` and `<D>`, so each run's word saw the other live. Run `"$S/vx" tk-concurrent-records python3 -c 'import json,sys; [print(json.load(open(p))["ticket"]["profile"], json.load(open(p))["ticket"]["model"]) for p in sys.argv[1:]]' "$S/home/tally/runs/<Q>/run.json" "$S/home/tally/runs/<D>/run.json"`: `quick-verify claude-haiku-4-5` then `deep-verify claude-opus-5-5`. Run `"$S/vx" tk-snapshot-after "$PWD/.cursor/skills/verify-verilex/scripts/snapshot" "$S"`; `diff` of the two `stdout` files is empty. Remove the word with `command rm -rf "$W" "$S/met"`.
+- **Teardown.** Run `command rm -f "$P"`. The fixture has no `profiles.yaml`, so a left `$P` shows up in the restore diff of the next recipe.
 
 ## Attack scenarios
 

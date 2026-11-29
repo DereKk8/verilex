@@ -4,7 +4,7 @@ A claim (`.verilex/claims/<claim>.yaml`) is what is true once a word passes, plu
 
 ## Sub-features
 
-- `claims-list` lists every claim with its version, sentence, entry points and the words that prove it; `--json` adds the fingerprint, evidence contract and source anchors.
+- `claims-list` lists every claim with its version, sentence, entry points and the words that prove it; `--json` adds the fingerprint, args, preconditions, requires, provides, evidence contract, source anchors, and any `review` and `stale` notes.
 - `claims-stable` keeps the version when only layout changes (line wraps, spacing, key order).
 - `claims-version` makes a new version when the sentence or the evidence contract changes, and lists the words still pinned to the old one as stale.
 - `claims-stale-refused` refuses a chain that holds a stale word before anything starts, in `run` and `plan`.

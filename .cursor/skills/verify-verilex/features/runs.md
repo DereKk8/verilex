@@ -5,10 +5,10 @@
 ## Sub-features
 
 - `runs-list` prints `<run>  <verdict>  cleanup=<state>  <chain>` for every recorded run.
-- `runs-cleanup-state` shows `done`, `kept`, `continued` and `none`.
+- `runs-cleanup-state` shows `done`, `kept`, `continued` and `none`, `pending` for a run still going or one that died before cleanup, and `failed` for a run whose cleanup step exited non-zero.
 - `runs-liveness` shows a run without a verdict as `running` while its process lives and `died` once it is gone.
 - `runs-refused-absent` shows that refused commands record no run.
-- `runs-json` prints `--json` rows with `run`, `verdict`, `warning`, `cleanup` and `chain`; a recorded missed-claim warning also ends the human line.
+- `runs-json` prints `--json` rows with `run`, `verdict`, `cleanup` and `chain`, and `warning` when one was recorded; a recorded missed-claim warning also ends the human line.
 
 ## How to get to it (user POV)
 
@@ -37,4 +37,4 @@ Preconditions:
 ## Gotchas
 
 - Runs are sorted by run id (`<epoch>-<hex>`). Two runs in the same second are not in time order, so find a run by the id its command printed, never with `tail -1`.
-- `inconclusive` runs are listed too. Only `verilex onboard` and `verilex propose` skip them when counting uses.
+- `inconclusive` runs are listed too, except a claim or diff run that no claim covers: it launches nothing and writes no run record. Only `verilex onboard` and `verilex propose` skip them when counting uses.

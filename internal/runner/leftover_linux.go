@@ -11,7 +11,7 @@ import (
 )
 
 // leftovers lists the processes that can still run and are in the leader's session or process
-// group or carry marker in their environment. It reads /proc, a few readers at once because the
+// group (when leader is not 0) or carry marker in their environment. It reads /proc, a few readers at once because the
 // kernel builds each file on demand; a process that ends while it is read is skipped, and so is
 // one whose environment this user may not read.
 func leftovers(leader int, marker string) ([]int, error) {
@@ -73,7 +73,7 @@ func (s scanner) list(names []string) []int {
 		}
 		group, _ := strconv.Atoi(string(fields[2]))
 		session, _ := strconv.Atoi(string(fields[3]))
-		if group == s.leader || session == s.leader {
+		if s.leader > 0 && (group == s.leader || session == s.leader) {
 			pids = append(pids, pid)
 			continue
 		}

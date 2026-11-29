@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// errLeftover means a process the word started was still running when stopLeftovers gave up, so
-// the word's evidence may still change.
+// errLeftover means a process was still running when stopLeftovers gave up, so the evidence it
+// could write may still change.
 var errLeftover = errors.New("a process the word started did not stop")
 
 // list finds a word's leftover processes; tests replace it to reach a process verilex may not stop.
@@ -29,13 +29,17 @@ const leftoverWait = 2 * time.Second
 // A process that leaves the word's session and also drops marker from its environment is out of
 // reach, because macOS cannot tell whose descendant it is. A word that does that on purpose could
 // as well lie in its report.
+//
+// A leader of 0 stops only the processes that carry marker.
 func stopLeftovers(leader int, marker string) error {
-	if leader <= 1 {
-		// kill(-1) or kill(0) would signal every process of this user or verilex's own group.
+	if leader < 0 || leader == 1 {
+		// kill(-1) would signal every process this user may signal.
 		return errors.New("no process group to stop")
 	}
-	if err := syscall.Kill(-leader, syscall.SIGKILL); err != nil && err != syscall.ESRCH && err != syscall.EPERM {
-		return err
+	if leader > 0 {
+		if err := syscall.Kill(-leader, syscall.SIGKILL); err != nil && err != syscall.ESRCH && err != syscall.EPERM {
+			return err
+		}
 	}
 	self := os.Getpid()
 	deadline := time.Now().Add(leftoverWait)

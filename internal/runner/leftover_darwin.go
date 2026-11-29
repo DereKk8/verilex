@@ -12,7 +12,7 @@ import (
 const zombie = 5
 
 // leftovers lists the processes that can still run and are in the leader's session or process
-// group or carry marker in their environment. A process that ends while it is read is skipped,
+// group (when leader is not 0) or carry marker in their environment. A process that ends while it is read is skipped,
 // and so is one whose environment this user may not read.
 func leftovers(leader int, marker string) ([]int, error) {
 	procs, err := unix.SysctlKinfoProcSlice("kern.proc.all")
@@ -26,11 +26,11 @@ func leftovers(leader int, marker string) ([]int, error) {
 		if pid <= 0 || p.Proc.P_stat == zombie {
 			continue
 		}
-		if int(p.Eproc.Pgid) == leader {
+		if leader > 0 && int(p.Eproc.Pgid) == leader {
 			pids = append(pids, pid)
 			continue
 		}
-		if session, err := unix.Getsid(pid); err == nil && session == leader {
+		if session, err := unix.Getsid(pid); leader > 0 && err == nil && session == leader {
 			pids = append(pids, pid)
 			continue
 		}

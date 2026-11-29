@@ -149,3 +149,58 @@ func TestTimedOutWordLeavesNoProcess(t *testing.T) {
 	equal(t, record.Words[1].Reason, any("timed out after 1s"))
 	equal(t, read(t, filepath.Join(record.Words[1].Evidence, "exit")), "timeout\n")
 }
+
+// launchLeaves makes launch start a process that outlives it, as a product's server does when it
+// keeps the launch's stdout. Once the test or a word writes $LEFTOVER_OUT/go, the process writes
+// a token into the launch's evidence, long after verilex scanned it, and then keeps running.
+func launchLeaves(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := t.TempDir()
+	launch := filepath.Join(root, ".verilex", "frame", "launch")
+	write(t, launch, read(t, launch)+`import subprocess
+subprocess.Popen(["sh", "-c", 'echo $$ > "$LEFTOVER_OUT/pid"; while [ ! -f "$LEFTOVER_OUT/go" ]; do sleep 0.02; done; echo "late ghp_$(printf "A%.0s" $(seq 36))"; touch "$LEFTOVER_OUT/wrote"; sleep 30'], stdin=subprocess.DEVNULL, start_new_session=True)
+`, 0755)
+	t.Cleanup(func() {
+		if pid, err := strconv.Atoi(strings.TrimSpace(readOptional(filepath.Join(out, "pid")))); err == nil && alive(pid) {
+			syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	return map[string]string{"LEFTOVER_OUT": out}
+}
+
+// Nothing the run started outlives its cleanup, even a process launch moved to a session of its
+// own, so it cannot change any evidence after the run.
+func TestCleanupLeavesNoProcessTheRunStarted(t *testing.T) {
+	root := product(t)
+	env := launchLeaves(t, root)
+	done := verilex(t, root, env, "run", chain)
+	equal(t, done.code, 0)
+	pid, err := strconv.Atoi(strings.TrimSpace(read(t, filepath.Join(env["LEFTOVER_OUT"], "pid"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !waitGone(pid, 2*time.Second) {
+		t.Fatalf("process %d that launch started outlived the run", pid)
+	}
+	equal(t, *lastRun(t, root).Verdict, "green")
+}
+
+// A process launch left behind that writes a token into the launch's evidence while the chain
+// runs, after verilex scanned that evidence, makes the run inconclusive at cleanup, and the token
+// is redacted.
+func TestLateSecretInFrameEvidenceIsFoundAtCleanup(t *testing.T) {
+	root := product(t)
+	env := launchLeaves(t, root)
+	addWord(t, root, "store-watched", `touch "$LEFTOVER_OUT/go"
+while [ ! -f "$LEFTOVER_OUT/wrote" ]; do sleep 0.02; done
+echo '{"verdict": "pass", "observation": "fine"}'
+`)
+	done := verilex(t, root, env, "run", "store-open | store-watched")
+	equal(t, done.code, 2)
+	record := lastRun(t, root)
+	equal(t, verdicts(record), []string{"green", "green"})
+	equal(t, *record.Reason, "secret pattern in evidence stdout")
+	equal(t, record.Frame[0].Step, "launch")
+	equal(t, record.Frame[0].Cause(), "secret pattern in evidence stdout")
+	noSecret(t, root, done, "ghp_"+strings.Repeat("A", 36))
+}

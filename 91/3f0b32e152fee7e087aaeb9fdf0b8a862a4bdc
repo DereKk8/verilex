@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "summary": "The proposal packet shows each binary word file with its size and the sha256 of the exact bytes admission binds.",
+  "files": [
+    {
+      "path": "internal/curation/propose.go",
+      "summary": "Builds the curator packet's file map.",
+      "annotations": [
+        {
+          "newRange": [177, 178],
+          "summary": "wordFiles now writes (binary, N bytes, sha256 <hex>) for a file that is not UTF-8.",
+          "rationale": "The curator judges from the packet alone, so a size-only placeholder left the bound bytes unchecked. The digest covers the same bytes EachFile reads for the word digest, so admission binding is unchanged. Verified with TestProposeNamesEachBinaryFileByItsSha256 and a verify-verilex session where sha256sum matched the packet line.",
+          "author": "fm/verilex-fix-112"
+        }
+      ]
+    },
+    {
+      "path": "tests/curation_test.go",
+      "summary": "Regression test for issue 112.",
+      "annotations": [
+        {
+          "newRange": [229, 247],
+          "summary": "The test checks the packet line for a 4-byte fixture, then checks a same-length swap is refused at admit.",
+          "rationale": "The first assertion fails on main with got \"(binary, 4 bytes)\", so the test pins the fix. The swap assertion keeps the existing refusal covered in the same scenario.",
+          "author": "fm/verilex-fix-112"
+        }
+      ]
+    }
+  ]
+}

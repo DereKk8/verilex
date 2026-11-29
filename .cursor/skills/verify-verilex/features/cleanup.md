@@ -11,7 +11,7 @@
 - `cleanup-refused-continued` points at the run that took the instance over.
 - `cleanup-refused-running` refuses a run that is still going, before touching its instance.
 - `cleanup-dead-run` tears down the instance of a run whose process died.
-- `cleanup-leftover` kills every process the run started that still runs after the `cleanup` frame step, a process `launch` moved to a session of its own included, and scans every frame step's evidence again: a secret such a process wrote into it during the run makes the run inconclusive.
+- `cleanup-leftover` kills every process the run started that still runs after the `cleanup` frame step, a process `launch` moved to a session of its own included, and scans every frame step's evidence again: a secret such a process wrote into it during the run makes the run inconclusive. For a kept run, `verilex cleanup <run>` then prints `cleanup: done; <run> is now inconclusive: <reason>` and exits `2`.
 
 ## How to get to it (user POV)
 

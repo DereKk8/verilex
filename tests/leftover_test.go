@@ -204,3 +204,29 @@ echo '{"verdict": "pass", "observation": "fine"}'
 	equal(t, record.Frame[0].Cause(), "secret pattern in evidence stdout")
 	noSecret(t, root, done, "ghp_"+strings.Repeat("A", 36))
 }
+
+// A kept instance's processes run on after the run, so what they write into the launch's
+// evidence is found when `verilex cleanup` tears the instance down, and cleanup says so.
+func TestCleanupOfKeptRunFindsLateSecretInFrameEvidence(t *testing.T) {
+	root := product(t)
+	env := launchLeaves(t, root)
+	equal(t, verilex(t, root, env, "run", "--keep", "store-open").code, 0)
+	id := lastRun(t, root).Run
+	write(t, filepath.Join(env["LEFTOVER_OUT"], "go"), "", 0600)
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(env["LEFTOVER_OUT"], "wrote")); err == nil {
+			break
+		}
+	}
+	done := verilex(t, root, env, "cleanup", id)
+	equal(t, done, output{2, "cleanup: done; " + id + " is now inconclusive: secret pattern in evidence stdout\n", ""})
+	pid, err := strconv.Atoi(strings.TrimSpace(read(t, filepath.Join(env["LEFTOVER_OUT"], "pid"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !waitGone(pid, 2*time.Second) {
+		t.Fatalf("process %d that launch started outlived the cleanup", pid)
+	}
+	equal(t, verilex(t, root, nil, "runs").stdout, id+"  inconclusive  cleanup=done  store-open\n")
+	noSecret(t, root, done, "ghp_"+strings.Repeat("A", 36))
+}

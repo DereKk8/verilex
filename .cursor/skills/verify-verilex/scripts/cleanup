@@ -14,14 +14,21 @@ if [ -x "$S/bin/verilex" ] && [ -d "$S/tally" ]; then
   for home in "$S/home" "$S"/instances/*; do
     [ -d "$home" ] || continue
     instance=""; [ "$home" = "$S/home" ] || instance="$(basename "$home")"
-    for run in $(cd "$S/tally" && VERILEX_HOME="$home" "$S/bin/verilex" runs 2>/dev/null | awk '$3 == "cleanup=kept" {print $1}'); do
+    if ! runs="$(cd "$S/tally" && VERILEX_HOME="$home" XDG_CONFIG_HOME="$S/config" "$S/bin/verilex" runs)"; then
+      echo "cleanup: verilex runs failed in $home; its kept instances were not torn down"; status=1
+    fi
+    for run in $(printf '%s\n' "$runs" | awk '$3 == "cleanup=kept" {print $1}'); do
       VX_INSTANCE="$instance" "$S/vx" "cleanup-$run" verilex cleanup "$run" || status=1
     done
   done
 fi
 left="$(find "$S/stores" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)"
 [ "$left" -eq 0 ] || echo "cleanup: $left store(s) were still alive; removing them with the session"
+# A word may leave read-only evidence (a copied module cache, chmod 555), which rm cannot remove.
+# chmod -R does not follow symlinks, so it changes nothing outside the session.
+chmod -R u+rwX "$S" 2>/dev/null
 rm -rf "$S"
+[ ! -e "$S" ] || { echo "cleanup: FAIL could not remove $S (files another user owns need that user, or unshare, to remove); evidence kept at $evidence"; exit 1; }
 [ -d "$evidence" ] || { echo "cleanup: FAIL evidence $evidence is gone"; exit 1; }
 echo "cleanup: removed $S; evidence kept at $evidence"
 exit "$status"

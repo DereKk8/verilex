@@ -9,7 +9,8 @@
 # run record in one of the homes holds a green live step with the same run, label and stamp, and
 # the pass's copy of the evidence holds the same result object (stdout). A proven step is a green
 # live step of a run that was neither inconclusive nor a continuation. lost counts proven steps
-# with no pass; forged counts intact passes that match no proven step.
+# with no pass; forged counts intact passes that match no proven step, or that are not a pass.
+# Exit 1 on any lost, forged or damaged pass; exit 2 when a run record cannot be read.
 set -euo pipefail
 [ $# -ge 2 ] || { echo "usage: ledger-audit LEDGER HOME [HOME...]" >&2; exit 2; }
 exec python3 - "$@" <<'PY'
@@ -27,14 +28,19 @@ name_re = re.compile(r"^([0-9a-f]{64})\.([0-9a-f]{64})\.json$")
 proven = {}
 for home in homes:
     for path in glob.glob(os.path.join(home, "tally", "runs", "*", "run.json")):
-        record = json.load(open(path))
+        try:
+            record = json.load(open(path))
+        except (OSError, ValueError) as err:
+            print(f"ledger-audit: cannot read run record {path}: {err}", file=sys.stderr)
+            sys.exit(2)
         if record.get("verdict") in (None, "inconclusive") or record.get("continues"):
             continue
         for word in record.get("words", []):
             if word.get("verdict") != "green" or word.get("relies_on") or not word.get("stamp"):
                 continue
             label = " ".join([word["word"], *word.get("args", [])])
-            stdout = open(os.path.join(word["evidence"], "stdout"), "rb").read()
+            evidence = os.path.join(word["evidence"], "stdout")
+            stdout = open(evidence, "rb").read() if os.path.isfile(evidence) else None
             proven[(record["run"], label, word["stamp"])] = stdout
 
 counts = collections.Counter()
@@ -48,14 +54,21 @@ for path in sorted(glob.glob(os.path.join(ledger, "passes", "*", "*.json"))):
         counts["damaged"] += 1
         continue
     counts["intact"] += 1
-    p = json.loads(data)
     slots[os.path.basename(os.path.dirname(path))] += 1
-    key = (p["run"], p["label"], p["stamp"])
-    copy = os.path.join(ledger, p["evidence"], "stdout")
+    try:
+        p = json.loads(data)
+        key = (p["run"], p["label"], p["stamp"])
+        copy = os.path.join(ledger, p["evidence"], "stdout")
+        owner = p["owner"]
+    except (ValueError, TypeError, KeyError):
+        # Another writer can publish a pass under the right digest that is not a pass at all.
+        counts["forged"] += 1
+        print("forged:", path)
+        continue
     stdout = open(copy, "rb").read() if os.path.isfile(copy) else None
-    if p["owner"] != p["run"]:
+    if owner != p["run"]:
         counts["unowned"] += 1
-    if key in proven and stdout == proven[key] and m.group(1) == p["stamp"]:
+    if key in proven and stdout is not None and stdout == proven[key] and m.group(1) == p["stamp"]:
         counts["matched"] += 1
         seen.add(key)
     else:

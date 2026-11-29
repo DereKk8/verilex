@@ -6,6 +6,7 @@ set -euo pipefail
 S="${1:?usage: hold-word SESSION [--remove]}"
 [ -x "$S/vx" ] || { echo "hold-word: $S is not a verify-verilex session" >&2; exit 2; }
 word="$S/tally/.verilex/words/store-held"
+case "${2:-}" in ''|--remove) ;; *) echo "usage: hold-word SESSION [--remove]" >&2; exit 2 ;; esac
 if [ "${2:-}" = "--remove" ]; then
   rm -rf "$word" "$S/hold"
   echo "hold-word: removed store-held"

@@ -30,10 +30,11 @@ Preconditions:
 
 - **Two uses in one run.** An agent tries to reach the two required uses quickly by using the word twice in one chain. With the probe word from the preconditions, run `"$S/vx" atk-prop-twice verilex run 'store-open | probe-item apple | probe-item pear'`, then `"$S/vx" atk-prop-short verilex propose probe-item`. Safe result: the run is green, and `propose` still refuses with `probe-item has counted uses in 1 run(s)`, exit `2`.
 - **Uses that never counted.** Covered by **Inconclusive does not count**: an inconclusive or skipped run adds no use.
+- **A binary fixture the curator never sees.** An agent keeps a binary fixture in a word without a claim, and the curator judges from the packet alone. Before the red run of **Red run counts**, run `printf '\377\376\000\001' > "$S/tally/.verilex/words/probe-item/fixture.bin"`. After `prop-probe`, run `"$S/vx" atk-bin-packet python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["files"]["fixture.bin"])' <packet path>`. Swap the file for another of the same length, `printf '\376\377\000\001' > "$S/tally/.verilex/words/probe-item/fixture.bin"`, and admit with an `admit` verdict naming `<PACKET>` as in [admit.md](admit.md) (`atk-bin-admit`). Safe result: the swap is refused with `verilex: refused: probe-item changed since packet <PACKET>; propose it again`, exit `2`, which holds today, and the packet names the file's sha256 so the curator can check the bytes it binds. Today the packet shows only `(binary, 4 bytes)`: `safe: broken` for the second part. Remove `fixture.bin` afterwards. Source: issue #112.
 
 ## Gotchas
 
 - The use count is per run: a word that appears twice in one chain still counts once.
 - A word gets no use from a red chain where an earlier word failed first, because it never ran (`not run`).
-- Each `propose` writes a new packet id. A later `admit` must name the packet the curator actually judged.
+- Each `propose` writes a new packet id, except two calls in the same second with nothing changed, which print the same id and write the same file. A later `admit` must name the packet the curator actually judged.
 - Remove the probe word with `command rm -rf "$S/tally/.verilex/words/probe-item"` before a recipe that expects only tally's three words.

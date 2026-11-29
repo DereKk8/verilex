@@ -5,8 +5,8 @@
 ## Sub-features
 
 - `output-green` prints one line: `green: N green; run <RUN>`.
-- `output-failures-only` lists only non-green steps, each with cause, `evidence:` and `verify skill:` lines, and counts steps not run.
-- `output-frame` lists a frame step that failed (launch, doctor, refresh, cleanup) as an inconclusive step with its evidence.
+- `output-failures-only` lists only non-green steps, each with cause, `evidence:` and `verify skill:` lines, and counts steps not run. A claim or diff run lists claims instead, with `expected:`, `got:` and `next:` lines (see [verdicts.md](verdicts.md) **Failing link**).
+- `output-frame` lists a frame step that failed (launch, refresh, doctor, the doctor after a failure, cleanup) as an inconclusive step with its evidence.
 - `output-skip` names the run or runs a skipped chain relies on.
 - `output-kept` ends a kept run with the exact `verilex cleanup` command.
 

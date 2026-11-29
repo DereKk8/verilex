@@ -1,6 +1,6 @@
 # Admit
 
-`verilex admit <word> --verdict <file>` records an outside curator's verdict on a proposed packet for a word without a claim. `admit` writes `.verilex/words/<word>/admission.json` and makes the word `admitted`; `reject` keeps the word provisional. Both verdicts are kept beside the packet. verilex refuses a verdict for an unknown packet, one whose word files or sections changed since the packet was built, and any verdict for a word that proves a claim, which joins through [onboarding](onboard.md).
+`verilex admit <word> --verdict <file>` records an outside curator's verdict on a proposed packet for a word without a claim. `admit` writes `.verilex/words/<word>/admission.json` and makes the word `admitted`; `reject` keeps the word provisional. Both verdicts are kept beside the packet. verilex refuses a verdict for an unknown packet, one whose word files, sections or binding (the frame and the shared word files) changed since the packet was built, and any verdict for a word that proves a claim, which joins through [onboarding](onboard.md).
 
 ## Sub-features
 

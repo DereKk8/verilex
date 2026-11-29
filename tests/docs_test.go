@@ -3,6 +3,7 @@ package tests
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -78,6 +79,15 @@ func TestChangeLookupRefusesABrokenDocAnchor(t *testing.T) {
 	for _, anchor := range []string{"<!-- claim: item-listed -->", "<!-- Claims: item-listed -->", "<!-- claims item-listed -->", "<!--claims=item-listed-->",
 		"<!-- claims; item-listed -->", "<!-- claims, item-listed -->", "<!-- claims- item-listed -->", "<!-- claims -->", "<!-- claims item_listed -->", "<!-- Claims Item_listed -->"} {
 		writeDoc(t, filepath.Join(root, "docs", "guide.md"), "# Guide\n\n## Listing\n"+anchor+"\n")
+		done = verilex(t, root, nil, "index", "--changed", "docs/guide.md")
+		equal(t, done.code, 2)
+		equal(t, done.stdout, "")
+		equal(t, done.stderr, "verilex: refused: docs/guide.md:4: write an anchor as `<!-- claims: <claim> ... -->`, naming at least one claim\n")
+	}
+	// A one-word claim id after the word, in any case, is a near-miss anchor, not a note (issue #67).
+	write(t, claimFile(root, "login"), strings.Replace(read(t, claimFile(root, "store-opened")), "claim: store-opened", "claim: login", 1), 0644)
+	for _, anchor := range []string{"<!-- claims login -->", "<!-- Claims Login -->", "<!-- claim LOGIN -->", "<!-- Claims login -->"} {
+		writeDoc(t, filepath.Join(root, "docs", "guide.md"), "# Guide\n\n## Signing in\n"+anchor+"\n")
 		done = verilex(t, root, nil, "index", "--changed", "docs/guide.md")
 		equal(t, done.code, 2)
 		equal(t, done.stdout, "")

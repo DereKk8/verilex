@@ -226,6 +226,25 @@ func TestProposeNeedsUsesInTwoDifferentRuns(t *testing.T) {
 	contains(t, packet.Curator, "verilex admit <word> --verdict <file>")
 }
 
+func TestProposeNamesEachBinaryFileByItsSha256(t *testing.T) {
+	root := product(t)
+	withoutClaims(t, root)
+	fixture := filepath.Join(root, ".verilex", "words", "item-stored", "fixture.bin")
+	bytes := []byte{0xff, 0xfe, 0x00, 0x01}
+	write(t, fixture, string(bytes), 0644)
+	used(t, root, "store-open | item-stored apple")
+	used(t, root, "store-open | item-stored pear")
+	packet := propose(t, root, "item-stored")
+	sum := sha256.Sum256(bytes)
+	equal(t, packet.Files["fixture.bin"], "(binary, 4 bytes, sha256 "+hex.EncodeToString(sum[:])+")")
+
+	write(t, fixture, string([]byte{0xfe, 0xff, 0x00, 0x01}), 0644)
+	file := verdict(t, root, `{"word": "item-stored", "packet": "`+packet.ID+`", "verdict": "admit", "curator": "m"}`)
+	done := verilex(t, root, nil, "admit", "item-stored", "--verdict", file)
+	equal(t, done.code, 2)
+	equal(t, done.stderr, "verilex: refused: item-stored changed since packet "+packet.ID+"; propose it again\n")
+}
+
 func TestAdmitRecordsCuratorVerdict(t *testing.T) {
 	root := product(t)
 	withoutClaims(t, root)

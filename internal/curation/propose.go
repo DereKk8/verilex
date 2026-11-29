@@ -166,13 +166,16 @@ func proposalsDir(p dictionary.Project, word string) string {
 	return filepath.Join(runner.StateHome(), p.Name, "proposals", word)
 }
 
+// wordFiles returns each word file's text. A file that is not UTF-8 shows its size and the
+// sha256 of the exact bytes the packet binds, so the curator can check the artifact it admits.
 func wordFiles(w dictionary.Word) (map[string]string, error) {
 	files := map[string]string{}
 	err := lifecycle.EachFile(w, func(rel string, _ fs.FileMode, data []byte) {
 		if utf8.Valid(data) {
 			files[rel] = string(data)
 		} else {
-			files[rel] = fmt.Sprintf("(binary, %d bytes)", len(data))
+			sum := sha256.Sum256(data)
+			files[rel] = fmt.Sprintf("(binary, %d bytes, sha256 %s)", len(data), hex.EncodeToString(sum[:]))
 		}
 	})
 	return files, err

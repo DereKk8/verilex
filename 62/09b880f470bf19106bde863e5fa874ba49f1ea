@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "summary": "Makes a word inconclusive when a hidden Linux process may be its own, records a late leak on the kept run's frame, and matches the macOS marker only in the environment.",
+  "files": [
+    {
+      "path": "internal/runner/leftover_linux.go",
+      "summary": "Counts hidden processes that may belong to the word, beside the ones it lists to kill.",
+      "annotations": [
+        {
+          "newRange": [99, 101],
+          "summary": "list counts a process as hidden when its environ read fails with EACCES and hides agrees.",
+          "rationale": "A non-dumpable process hides /proc/<pid>/environ even from its own user, so the marker cannot be seen (issue 118). The old dir-owner check is gone because /proc/<pid> stayed user-owned for a prctl'd process on this kernel; the EACCES result is what was observed. Verified by TestWordWithHiddenProcessIsInconclusive (fails on base with exit 0).",
+          "author": "fm/verilex-fix-120"
+        },
+        {
+          "newRange": [103, 141],
+          "summary": "hides requires real uid ours, start at or after the word, and no living earlier session leader.",
+          "rationale": "A process that left the word's session leads a new session, so a hidden process in an older live session (a browser tab, another agent) is not the word's and must not cause a false inconclusive. TestHiddenProcessOfAnEarlierSessionIsNotTheWords fails with the session rule removed. A hidden process in a session whose leader ended still counts, so the rule fails safe.",
+          "author": "fm/verilex-fix-120"
+        }
+      ]
+    },
+    {
+      "path": "internal/runner/execute.go",
+      "summary": "Reads the word's start time before Wait can reap it.",
+      "annotations": [
+        {
+          "newRange": [44, 50],
+          "summary": "execute reads the word's start tick right after Start and passes it to stopLeftovers as born.",
+          "rationale": "A zombie still has /proc/<pid>/stat, so the read cannot race the word's exit. If the read fails, execute kills the word and returns the error instead of running without a start time.",
+          "author": "fm/verilex-fix-120"
+        }
+      ]
+    },
+    {
+      "path": "internal/runner/runner.go",
+      "summary": "Saves a kept run's record when cleanup of a continuing run finds a late leak in its frames.",
+      "annotations": [
+        {
+          "newRange": [593, 597],
+          "summary": "rescanFrames saves the predecessor record only when a frame's scan result changed.",
+          "rationale": "Before, the scan was set on a copy that was dropped, so no record named the frame holding the secret (issue 120 S4). Verified by TestCleanupOfContinuedRunRecordsLateSecretOnLaunchFrame and the verify-verilex cleanup scenario: base prints ('launch', None), this branch ('launch', 'stdout').",
+          "author": "fm/verilex-fix-120"
+        }
+      ]
+    },
+    {
+      "path": "internal/runner/leftover_darwin.go",
+      "summary": "Matches the marker only in the environment part of kern.procargs2.",
+      "annotations": [
+        {
+          "newRange": [64, 79],
+          "summary": "carries skips the executable path, padding and argc arguments before it searches the environment.",
+          "rationale": "TestLeftoversIgnoresObserverArg failed on test-macos with the observer listed, so a same-user `pgrep -f VERILEX_RUN=<id>` could be killed. The second push passed test-macos. An empty argv[0] reads as padding, as ps does.",
+          "author": "fm/verilex-fix-120"
+        }
+      ]
+    },
+    {
+      "path": "tests/leftover_test.go",
+      "summary": "Adds a release word so the leftover writes while a later word runs, plus the 118 and S4 tests.",
+      "annotations": [
+        {
+          "newRange": [117, 121],
+          "summary": "store-released releases the leftover and waits up to 0.5 s for it to write.",
+          "rationale": "Before, cleanup's VERILEX_RUN stop killed the leftover after the run, so the test passed with the word-end stop removed (issue 120 D1). With the stop removed in a scratch copy all six subtests now fail.",
+          "author": "fm/verilex-fix-120"
+        }
+      ]
+    }
+  ]
+}

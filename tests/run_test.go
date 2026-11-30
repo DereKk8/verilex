@@ -357,6 +357,54 @@ func TestKeptInstanceListedUntilCleanedUp(t *testing.T) {
 	equal(t, verilex(t, root, nil, "runs").stdout, id+"  green  cleanup=done  store-open\n")
 }
 
+// A run kept under a relative VERILEX_HOME is cleaned up from any directory that names the same home.
+func TestRelativeStateHomeCleansUpFromAnotherDirectory(t *testing.T) {
+	root := product(t)
+	base := filepath.Dir(root)
+	home := filepath.Join(base, "home")
+	done := verilex(t, root, map[string]string{"VERILEX_HOME": "../home"}, "run", "store-open", "--keep")
+	equal(t, done.code, 0)
+	equal(t, len(stores(t, root)), 1)
+	runs, err := filepath.Glob(filepath.Join(home, "tally", "runs", "*", "run.json"))
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("expected one run under the home: %v %v", runs, err)
+	}
+	record, err := runner.ReadRecord(runs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := filepath.Join(base, "elsewhere", "deep")
+	if err := os.MkdirAll(elsewhere, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	same := map[string]string{"VERILEX_HOME": home}
+	cmd, stdout, stderr := command(root, same, "--project", root, "cleanup", record.Run)
+	cmd.Dir = elsewhere
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("cleanup from another directory: %v\n%s", err, stderr.String())
+	}
+	equal(t, stdout.String(), "cleanup: done\n")
+	equal(t, stores(t, root), []string{})
+	equal(t, verilex(t, root, same, "runs").stdout, record.Run+"  green  cleanup=done  store-open\n")
+	// Nothing lands outside the home, as a path the record kept relative to the product would.
+	equal(t, entries(t, filepath.Dir(elsewhere)), []string{"deep"})
+	equal(t, entries(t, elsewhere), []string{})
+	equal(t, entries(t, base), []string{"elsewhere", "home", "stores", "tally"})
+}
+
+func entries(t *testing.T, dir string) []string {
+	t.Helper()
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{}
+	for _, file := range files {
+		names = append(names, file.Name())
+	}
+	return names
+}
+
 func TestDoctorRefusalAfterRedWordMakesRunInconclusive(t *testing.T) {
 	root := product(t)
 	script := `python3 -c "import json, os, pathlib; p = pathlib.Path(json.loads(os.environ['VERILEX_INSTANCE'])['store']) / 'owner'; p.unlink()"` + "\n" + `echo '{"verdict": "fail", "preconditions_held": true, "detail": "failed and corrupted"}'` + "\nexit 1\n"

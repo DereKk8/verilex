@@ -160,12 +160,18 @@ type Record struct {
 	Finished     string        `json:"finished,omitempty"`
 }
 
+// StateHome is verilex's state directory: VERILEX_HOME when it is set, ~/.local/state/verilex otherwise.
+// It is absolute, so the paths a run record keeps name the same files from any working directory.
 func StateHome() string {
-	if home := os.Getenv("VERILEX_HOME"); home != "" {
-		return home
+	home := os.Getenv("VERILEX_HOME")
+	if home == "" {
+		user, _ := os.UserHomeDir()
+		home = filepath.Join(user, ".local", "state", "verilex")
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "state", "verilex")
+	if abs, err := filepath.Abs(home); err == nil {
+		home = abs
+	}
+	return home
 }
 
 func RunsDir(project dictionary.Project) string {
@@ -181,11 +187,7 @@ func LedgerDir(project dictionary.Project) string {
 		}
 		return filepath.Join(shared, project.Name)
 	}
-	dir := filepath.Join(StateHome(), project.Name, "ledger")
-	if abs, err := filepath.Abs(dir); err == nil {
-		dir = abs
-	}
-	return dir
+	return filepath.Join(StateHome(), project.Name, "ledger")
 }
 
 func Save(dir string, record *Record) error {

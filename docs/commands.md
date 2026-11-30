@@ -17,7 +17,7 @@ Every command takes `--project <dir>` before the command name, the product check
 | `verilex usage [--json]` | Reads the durable cross-product usage ledger and totals, separate from proof stamps |
 | `verilex usage <run> --tokens <count> [--estimated]` | Attaches caller token cost without double-counting a run |
 | `verilex usage <run> --miss '<review>'` | Marks a green run as a miss found by later review |
-| `verilex cleanup <run>` | Tears down an instance kept with `--keep`, or left behind by a run whose process died; refuses a run that is still going. When tearing down shows the run's evidence cannot be trusted, it prints `cleanup: done; <run> is now inconclusive: <reason>` and exits `2`; otherwise it records the kept run's green steps in the ledger that run used |
+| `verilex cleanup <run>` | Tears down an instance kept with `--keep`, or left behind by a run whose process died; refuses a run that is still going. When tearing down shows the run's evidence cannot be trusted, it prints `cleanup: done; <run> is now inconclusive: <reason>` and exits `2`; otherwise it records the kept run's green steps in the ledger that run used, or cleanup's own when a verilex older than this change kept the run |
 | `verilex new <word> --implements <ref>` | Scaffolds a provisional word that implements a feature-map section |
 | `verilex onboard <word> [--json]` | Admits a word that proves a claim: checks its uses, mapping and evidence, matches its claim against the vocabulary, gates it on planted defects, and records the decision in `.verilex/grouping.yaml` |
 | `verilex onboard <word> --same-as <claim> \| --distinct` | Answers the decision request an undecided onboarding left: the word's claim says the same as that grouped claim, or stays a claim of its own |

@@ -165,12 +165,21 @@ func (r *Run) Execute(p Plan, opts Options) (Record, error) {
 			err = cleanErr
 		}
 	}
+	proven := map[string]ledger.Entry{}
+	if !r.trial {
+		proven = r.proven(p.stamps)
+	}
+	if opts.Keep {
+		// Tearing a kept instance down can still turn the run inconclusive, so what it proves
+		// waits in the record until `verilex cleanup` ends the run (see Cleanup).
+		r.record.Unrecorded, proven = proven, nil
+	}
 	if saveErr := r.save(); saveErr != nil {
 		return r.record, saveErr
 	}
 	// A ledger that misses a result only costs a later re-run, so a failed write never changes the verdict.
 	if !r.trial {
-		_ = ledger.At(LedgerDir(r.project)).Record(r.proven(p.stamps))
+		_ = ledger.At(LedgerDir(r.project)).Record(proven)
 	}
 	return r.record, err
 }
@@ -482,8 +491,25 @@ func (r *Run) stop(v verdict.Verdict, reason string) {
 
 func (r *Run) save() error { return Save(r.record.Dir, &r.record) }
 
+// Cleanup tears down the instance a run kept or left behind. A kept run's passes enter the ledger
+// only here, and only when tearing the instance down leaves the run's verdict standing.
 func Cleanup(project dictionary.Project, record *Record, dir string) error {
-	return cleanup(project, record, dir, Env{})
+	if err := cleanup(project, record, dir, Env{}); err != nil {
+		return err
+	}
+	proven := record.Unrecorded
+	if len(proven) == 0 {
+		return nil
+	}
+	record.Unrecorded = nil
+	if err := Save(dir, record); err != nil {
+		return err
+	}
+	if record.Verdict != nil && *record.Verdict != verdict.Inconclusive {
+		// As at the end of a run, a ledger that misses a result only costs a later re-run.
+		_ = ledger.At(LedgerDir(project)).Record(proven)
+	}
+	return nil
 }
 
 func cleanup(project dictionary.Project, record *Record, dir string, env Env) error {

@@ -157,6 +157,8 @@ func TestExpiredResultRunsLive(t *testing.T) {
 // proves and runs only the rest on it.
 func TestContinueRunsOnlyTheChangedWord(t *testing.T) {
 	root := curated(t)
+	// A kept run records no pass before cleanup, so a fresh run puts one on record for plan to read.
+	green(t, root, nil, chain)
 	kept := green(t, root, nil, chain, "--keep")
 	store := stores(t, root)
 	equal(t, len(store), 1)
@@ -237,6 +239,7 @@ func TestContinueRefusesToRunAStateChangingWordAgain(t *testing.T) {
 // Rule: a provisional or drift-suspect word never skips, in plan, run or --continue.
 func TestDriftSuspectWordNeverSkips(t *testing.T) {
 	root := curated(t)
+	green(t, root, nil, chain)
 	kept := green(t, root, nil, chain, "--keep")
 	items := feature(root, "items.md")
 	original := read(t, items)
@@ -314,4 +317,25 @@ func headline(reason string) string {
 		return string(runes[:299]) + "…"
 	}
 	return reason
+}
+
+// Rule: a kept run proves nothing for a fresh instance until `verilex cleanup` ends it green,
+// because tearing its instance down can still turn it inconclusive.
+func TestKeptRunProvesNothingUntilCleanupEndsItGreen(t *testing.T) {
+	root := product(t)
+	appendTo(t, filepath.Join(root, ".verilex", "frame", "cleanup"), "\nif os.environ.get(\"LEAK\"):\n    print(\"leak ghp_\" + \"A\" * 36)\n")
+	admitted(t, root)
+	leak := map[string]string{"LEAK": "1"}
+
+	kept := green(t, root, nil, chain, "--keep")
+	equal(t, plan(t, root, chain).stdout, "plan: skip 0, run 3; store-open: no green result on record\n")
+	done := verilex(t, root, leak, "cleanup", kept.Run)
+	equal(t, done.code, 2)
+	equal(t, *recordOf(t, root, kept.Run).Verdict, "inconclusive")
+	equal(t, plan(t, root, chain).stdout, "plan: skip 0, run 3; store-open: no green result on record\n")
+	equal(t, len(passes(t, ledgerDir(root))), 0)
+
+	kept = green(t, root, nil, chain, "--keep")
+	equal(t, verilex(t, root, nil, "cleanup", kept.Run).stdout, "cleanup: done\n")
+	equal(t, plan(t, root, chain).stdout, "plan: skip 3, run 0\n"+skips(kept.Run, "store-open", "item-stored apple", "item-listed apple"))
 }

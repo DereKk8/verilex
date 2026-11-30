@@ -128,13 +128,16 @@ type Record struct {
 	ContinuedBy string `json:"continued_by,omitempty"`
 	// History lists, in order, every word that has driven a kept instance, across the runs that
 	// continued it; `verilex run --continue` decides from it what the instance already proves.
-	History []ledger.Entry   `json:"history,omitempty"`
-	Frame   []Frame          `json:"frame"`
-	Words   []WordRecord     `json:"words"`
-	Verdict *verdict.Verdict `json:"verdict"`
-	Reason  *string          `json:"reason"`
-	Skipped bool             `json:"skipped,omitempty"`
-	Rerun   string           `json:"rerun,omitempty"`
+	History []ledger.Entry `json:"history,omitempty"`
+	// Unrecorded holds, by slot, the passes a kept run proved until `verilex cleanup` ends it:
+	// they enter the ledger then, and only when the run is not inconclusive.
+	Unrecorded map[string]ledger.Entry `json:"unrecorded,omitempty"`
+	Frame      []Frame                 `json:"frame"`
+	Words      []WordRecord            `json:"words"`
+	Verdict    *verdict.Verdict        `json:"verdict"`
+	Reason     *string                 `json:"reason"`
+	Skipped    bool                    `json:"skipped,omitempty"`
+	Rerun      string                  `json:"rerun,omitempty"`
 	// Format, Requested and Touched are set on a claim-plan run, and on a chain run given a diff,
 	// so a launcher can see what was asked, and who wrote the chain, without trusting the agent.
 	// Format is verilex-claim-run-1.

@@ -5,6 +5,7 @@ package runner
 import (
 	"errors"
 	"os"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -13,6 +14,12 @@ import (
 // errLeftover means a process was still running when stopLeftovers gave up, so the evidence it
 // could write may still change.
 var errLeftover = errors.New("a process the word started did not stop")
+
+// Lingered reports whether a word of the run ended inconclusive because a process it may have
+// started did not stop (see stopLeftovers).
+func (r Record) Lingered() bool {
+	return slices.ContainsFunc(r.Words, func(w WordRecord) bool { return w.Reason == errLeftover.Error() })
+}
 
 // list finds a word's leftover processes; tests replace it to reach a process verilex may not stop.
 var list = leftovers

@@ -257,7 +257,8 @@ func newer(p pass, q *pass) bool {
 }
 
 // Record adds a pass for each entry, keyed by the stamp slot it proved, and drops the expired
-// passes. It refuses an entry that may not become a pass: one that is not
+// passes. Each pass keeps the date of its entry, unless that date is unreadable or in the future.
+// It refuses an entry that may not become a pass: one that is 7 days old or older, is not
 // green, has no stamp, was recorded on an instance its run did not launch, names a claim
 // version its stamp does not hold, or whose evidence misses the evidence contract. Passes
 // already recorded stay as they are: concurrent runs that prove one step record one pass each.
@@ -279,7 +280,16 @@ func (s Store) Record(entries map[string]Entry) error {
 }
 
 func (s Store) add(slot string, e Entry, now time.Time) error {
+	// A pass is dated when its run proved it, never later: a kept run records its passes only at
+	// cleanup, which may come days after the run. An entry with no readable or a future date is
+	// dated now.
+	at := now
+	if proved, err := time.Parse(time.RFC3339, e.Recorded); err == nil && proved.Before(now) {
+		at = proved
+	}
 	switch {
+	case now.Sub(at) >= MaxAge:
+		return errors.New("the result is 7 days old or older")
 	case e.Verdict != verdict.Green:
 		return errors.New("only a green result is a pass")
 	case e.Stamp == "" || slot == "":
@@ -306,7 +316,7 @@ func (s Store) add(slot string, e Entry, now time.Time) error {
 	}
 	p := pass{
 		Format: passFormat, Slot: slot, Label: e.Label, Stamp: e.Stamp, Components: e.Components, Claim: e.Claim,
-		Run: e.Run, Owner: e.Owner, Recorded: now.UTC().Format(time.RFC3339Nano), Observation: e.Observation, Evidence: ref, Result: digest(stdout),
+		Run: e.Run, Owner: e.Owner, Recorded: at.UTC().Format(time.RFC3339Nano), Observation: e.Observation, Evidence: ref, Result: digest(stdout),
 	}
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {

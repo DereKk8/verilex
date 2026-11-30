@@ -49,7 +49,8 @@ func skips(id string, labels ...string) string {
 }
 
 // age rewrites when every result was recorded: each pass in a ledger directory, resealed as a
-// writer that bypasses verilex would, or the history in a kept run's run.json.
+// writer that bypasses verilex would, or the history and the passes not yet recorded in a kept
+// run's run.json.
 func age(t *testing.T, path string, by time.Duration) {
 	t.Helper()
 	at := time.Now().Add(-by).UTC().Format(time.RFC3339)
@@ -65,6 +66,11 @@ func age(t *testing.T, path string, by time.Duration) {
 	}
 	for _, entry := range doc["history"].([]any) {
 		entry.(map[string]any)["recorded"] = at
+	}
+	if unrecorded, ok := doc["unrecorded"].(map[string]any); ok {
+		for _, entry := range unrecorded {
+			entry.(map[string]any)["recorded"] = at
+		}
 	}
 	data, err := json.Marshal(doc)
 	if err != nil {
@@ -338,4 +344,30 @@ func TestKeptRunProvesNothingUntilCleanupEndsItGreen(t *testing.T) {
 	kept = green(t, root, nil, chain, "--keep")
 	equal(t, verilex(t, root, nil, "cleanup", kept.Run).stdout, "cleanup: done\n")
 	equal(t, plan(t, root, chain).stdout, "plan: skip 3, run 0\n"+skips(kept.Run, "store-open", "item-stored apple", "item-listed apple"))
+}
+
+// Rule: a kept run's passes carry the time the run proved them, not the time of its cleanup, so a
+// kept run cleaned up late never stretches a result past 7 days.
+func TestKeptRunPassesKeepTheRunsTime(t *testing.T) {
+	root := curated(t)
+	kept := green(t, root, nil, chain, "--keep")
+	age(t, filepath.Join(kept.Dir, "run.json"), 8*24*time.Hour)
+	equal(t, verilex(t, root, nil, "cleanup", kept.Run).stdout, "cleanup: done\n")
+	equal(t, plan(t, root, chain).stdout, "plan: skip 0, run 3; store-open: no green result on record\n")
+	equal(t, len(passes(t, ledgerDir(root))), 0)
+
+	// A kept run cleaned up soon after it ran records passes dated when the run proved them.
+	kept = green(t, root, nil, chain, "--keep")
+	age(t, filepath.Join(kept.Dir, "run.json"), 3*24*time.Hour)
+	equal(t, verilex(t, root, nil, "cleanup", kept.Run).stdout, "cleanup: done\n")
+	equal(t, plan(t, root, chain).stdout, "plan: skip 3, run 0\n"+skips(kept.Run, "store-open", "item-stored apple", "item-listed apple"))
+	for _, p := range passes(t, ledgerDir(root)) {
+		at, err := time.Parse(time.RFC3339, p.fields["recorded"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if age := time.Since(at); age < 71*time.Hour || age > 73*time.Hour {
+			t.Fatalf("pass %s is dated %s, not when run %s proved it", p.path, at, kept.Run)
+		}
+	}
 }

@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "summary": "verilex cleanup records a kept run's passes in the ledger the run used, not the ledger cleanup's own VERILEX_LEDGER names.",
+  "files": [
+    {
+      "path": "internal/runner/record.go",
+      "summary": "Adds the ledger directory to the run record and makes the default ledger path absolute.",
+      "annotations": [
+        {
+          "newRange": [135, 143],
+          "summary": "Record.Ledger stores the ledger directory a kept run used, as `ledger` in run.json.",
+          "rationale": "Cleanup can run from a shell with a different VERILEX_LEDGER, so the run must name its ledger itself. The other field lines only moved because gofmt realigned the block.",
+          "author": "fm/verilex-fix-123"
+        },
+        {
+          "newRange": [184, 188],
+          "summary": "LedgerDir returns an absolute path for the default ledger under VERILEX_HOME too.",
+          "rationale": "A relative VERILEX_HOME would store a relative path on the record, so a cleanup from another working directory would write elsewhere. The VERILEX_LEDGER branch was already absolute. Not covered by a dedicated test.",
+          "author": "fm/verilex-fix-123"
+        }
+      ]
+    },
+    {
+      "path": "internal/runner/runner.go",
+      "summary": "Execute stores the run's ledger on a kept record, and Cleanup records the passes there.",
+      "annotations": [
+        {
+          "newRange": [510, 515],
+          "summary": "Cleanup writes Unrecorded to record.Ledger and falls back to its own LedgerDir only when the record has none.",
+          "rationale": "The fallback covers runs kept by a binary older than this change, so they behave as before. Verified by TestKeptRunPassesGoToTheLedgerTheRunUsed and a verify-verilex attack in both directions; the base binary put the pass in the wrong ledger.",
+          "author": "fm/verilex-fix-123"
+        }
+      ]
+    },
+    {
+      "path": "tests/plan_test.go",
+      "summary": "Regression test for issue 123.",
+      "annotations": [
+        {
+          "newRange": [349, 371],
+          "summary": "TestKeptRunPassesGoToTheLedgerTheRunUsed keeps with one ledger, cleans up with the other, and checks where the passes land.",
+          "rationale": "Both subtests fail on main with got 0, want 3, and pass on this branch. The plan check proves the passes are usable from the run's own ledger.",
+          "author": "fm/verilex-fix-123"
+        }
+      ]
+    }
+  ]
+}

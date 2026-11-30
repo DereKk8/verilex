@@ -158,6 +158,10 @@ type Record struct {
 	Cleanup      string        `json:"cleanup"`
 	EvidenceKept *bool         `json:"evidence_kept,omitempty"`
 	Finished     string        `json:"finished,omitempty"`
+	// Late is the first leak `verilex cleanup` found in frame evidence after the run. Cleanup
+	// saves it, with the run inconclusive, before it redacts the secret, so a cleanup retried
+	// after an interruption still knows of the leak.
+	Late string `json:"late,omitempty"`
 }
 
 // StateHome is verilex's state directory: VERILEX_HOME when it is set, ~/.local/state/verilex otherwise.

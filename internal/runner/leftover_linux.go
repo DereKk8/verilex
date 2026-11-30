@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"sync"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // leftovers lists the processes that can still run and are in the leader's session or process
@@ -16,53 +18,52 @@ import (
 // at once because the kernel builds each file on demand; a process that ends while it is read is
 // skipped, and so is one of another user.
 //
-// It also counts the hidden processes (see hides): those that run as this user but show their
-// environment to no other process, because they are not dumpable (they called
-// prctl(PR_SET_DUMPABLE, 0) or run a setuid program), and that may have started from the leader.
-// born is when the leader started, in clock ticks since boot; a born of 0 counts none. A hidden
-// process may carry marker, so it is neither stopped nor taken to be another's.
-func leftovers(leader int, born uint64, marker string) ([]int, int, error) {
+// It also lists the hidden processes (see hides): children of verilex that show their environment
+// to no other process, because they are not dumpable (they called prctl(PR_SET_DUMPABLE, 0) or
+// run a setuid program), and that started at born or later. born is when the leader started, in
+// clock ticks since boot; a born of 0 lists none. A hidden process may carry marker, so it is
+// neither stopped nor taken to be another's.
+func leftovers(leader int, born uint64, marker string) (procs, error) {
 	dir, err := os.Open("/proc")
 	if err != nil {
-		return nil, 0, err
+		return procs{}, err
 	}
 	names, err := dir.Readdirnames(-1)
 	dir.Close()
 	if err != nil {
-		return nil, 0, err
+		return procs{}, err
 	}
-	scan := scanner{leader: leader, born: born, entry: []byte("\x00" + marker + "\x00"), uid: uint32(os.Getuid())}
+	scan := scanner{leader: leader, born: born, entry: []byte("\x00" + marker + "\x00"), self: os.Getpid()}
 	readers := min(4, runtime.GOMAXPROCS(0))
 	var (
-		mu     sync.Mutex
-		wg     sync.WaitGroup
-		pids   []int
-		hidden int
+		mu  sync.Mutex
+		wg  sync.WaitGroup
+		all procs
 	)
 	for part := range slices.Chunk(names, max(1, (len(names)+readers-1)/readers)) {
 		wg.Go(func() {
-			found, unseen := scan.list(part)
+			found := scan.list(part)
 			mu.Lock()
-			pids = append(pids, found...)
-			hidden += unseen
+			all.kill = append(all.kill, found.kill...)
+			all.ours = append(all.ours, found.ours...)
+			all.hidden = append(all.hidden, found.hidden...)
 			mu.Unlock()
 		})
 	}
 	wg.Wait()
-	return pids, hidden, nil
+	return all, nil
 }
 
 type scanner struct {
 	leader int
 	born   uint64
 	entry  []byte
-	uid    uint32
+	self   int
 }
 
-func (s scanner) list(names []string) ([]int, int) {
+func (s scanner) list(names []string) procs {
 	buf := make([]byte, 16<<10)
-	var pids []int
-	hidden := 0
+	var found procs
 	for _, name := range names {
 		pid, err := strconv.Atoi(name)
 		if err != nil {
@@ -79,54 +80,61 @@ func (s scanner) list(names []string) ([]int, int) {
 			continue
 		}
 		fields := bytes.Fields(stat[end+1:])
-		if len(fields) < 20 || fields[0][0] == 'Z' || fields[0][0] == 'X' {
+		if len(fields) < 20 {
 			continue
 		}
+		parent, _ := strconv.Atoi(string(fields[1]))
 		group, _ := strconv.Atoi(string(fields[2]))
 		session, _ := strconv.Atoi(string(fields[3]))
-		if s.leader > 0 && (group == s.leader || session == s.leader) {
-			pids = append(pids, pid)
+		kill := s.leader > 0 && (group == s.leader || session == s.leader)
+		if fields[0][0] == 'Z' || fields[0][0] == 'X' {
+			// An orphan that ended is a zombie child of verilex until verilex reaps it.
+			if parent == s.self {
+				found.ours = append(found.ours, pid)
+			}
 			continue
 		}
-		// The environment's entries each end in NUL; a NUL around it lets the first and the last
-		// one match too. Only this user's processes show their environment: another user's
-		// cannot be the word's unless it also left the word's session, and then verilex could
-		// not stop it anyway.
-		env, err := readProc(&buf, "/proc/"+name+"/environ", 1)
-		if err == nil && bytes.Contains(append(env, 0), s.entry) {
-			pids = append(pids, pid)
+		if !kill {
+			// The environment's entries each end in NUL; a NUL around it lets the first and the
+			// last one match too. Only this user's processes show their environment: another
+			// user's cannot be the word's unless it also left the word's session, and then
+			// verilex could not stop it anyway.
+			env, err := readProc(&buf, "/proc/"+name+"/environ", 1)
+			kill = err == nil && bytes.Contains(append(env, 0), s.entry)
+			if err == syscall.EACCES && s.hides(fields, parent) {
+				found.hidden = append(found.hidden, pid)
+			}
 		}
-		if err == syscall.EACCES && s.hides(&buf, name, fields, session) {
-			hidden++
+		if kill {
+			found.kill = append(found.kill, pid)
+			if parent == s.self {
+				found.ours = append(found.ours, pid)
+			}
 		}
 	}
-	return pids, hidden
+	return found
 }
 
-// hides reports whether a process whose environment verilex may not read may be the leader's.
-// Linux hides the environment of a process that is not dumpable from every other process, so one
-// may be when it runs as this user, started since born, and is in a session that no earlier
-// process leads: a process that left the leader's session leads a session of its own or is in
-// one that a later process started.
-func (s scanner) hides(buf *[]byte, name string, fields [][]byte, session int) bool {
-	if s.born == 0 {
+// hides reports whether a process whose environment verilex may not read is the leader's. Linux
+// hides the environment of a process that is not dumpable from every other process. verilex is a
+// child subreaper (see adopt), so a process the leader started that outlives its parent becomes
+// a child of verilex; one that is a child of verilex and started since born is the leader's. Any
+// other process, such as an ssh-agent another terminal starts, is not, and neither is a server
+// that a frame step started before the leader.
+func (s scanner) hides(fields [][]byte, parent int) bool {
+	if s.born == 0 || parent != s.self {
 		return false
 	}
-	if start, err := strconv.ParseUint(string(fields[19]), 10, 64); err != nil || start < s.born {
-		return false
-	}
-	status, err := readProc(buf, "/proc/"+name+"/status", 0)
-	if err != nil {
-		return false
-	}
-	_, line, found := bytes.Cut(status, []byte("\nUid:"))
-	if ids := bytes.Fields(line); !found || len(ids) == 0 || string(ids[0]) != strconv.FormatUint(uint64(s.uid), 10) {
-		return false
-	}
-	// A session leader that has ended may hide it as well, so only a living earlier one clears it.
-	leader, err := started(session)
-	return err != nil || leader >= s.born
+	start, err := strconv.ParseUint(string(fields[19]), 10, 64)
+	return err == nil && start >= s.born
 }
+
+// subreaper makes verilex a child subreaper once, so every process a word leaves behind becomes
+// a child of verilex instead of init or a subreaper above it.
+var subreaper = sync.OnceValue(func() error { return unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) })
+
+// adopt makes verilex the parent of every process a word leaves behind (see hides).
+func adopt() error { return subreaper() }
 
 // started is when the process pid started, in clock ticks since boot, as /proc/<pid>/stat says.
 func started(pid int) (uint64, error) {

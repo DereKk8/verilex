@@ -38,7 +38,20 @@ func execute(argv []string, evidence string, env []string, timeout int, stdin st
 	cmd.Stdout = out
 	cmd.Stderr = stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err = cmd.Start(); err != nil {
+	if alone {
+		if err = adopt(); err != nil {
+			return nil, err
+		}
+	}
+	// Start and the record of the started process happen under one lock, so reapEnded never
+	// sees the process before execute counts it as its own to wait for.
+	waited.Lock()
+	err = cmd.Start()
+	if err == nil {
+		waited.pids[cmd.Process.Pid] = true
+	}
+	waited.Unlock()
+	if err != nil {
 		return nil, err
 	}
 	// The word cannot end before Wait reaps it, so its start time is still there to read.
@@ -46,10 +59,19 @@ func execute(argv []string, evidence string, env []string, timeout int, stdin st
 	if err != nil {
 		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		cmd.Wait()
+		waited.Lock()
+		delete(waited.pids, cmd.Process.Pid)
+		waited.Unlock()
 		return nil, err
 	}
 	finished := make(chan error, 1)
-	go func() { finished <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		waited.Lock()
+		delete(waited.pids, cmd.Process.Pid)
+		waited.Unlock()
+		finished <- err
+	}()
 	timer := time.NewTimer(time.Duration(timeout) * time.Second)
 	defer timer.Stop()
 	var code *int

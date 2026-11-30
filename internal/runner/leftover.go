@@ -5,6 +5,7 @@ package runner
 import (
 	"errors"
 	"os"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -15,6 +16,17 @@ var errLeftover = errors.New("a process the word started did not stop")
 
 // list finds a word's leftover processes; tests replace it to reach a process verilex may not stop.
 var list = leftovers
+
+// procs is what leftovers finds.
+type procs struct {
+	// kill holds the processes to stop.
+	kill []int
+	// ours holds the children of verilex among kill, and those that already ended, which
+	// verilex reaps.
+	ours []int
+	// hidden holds the processes that are the word's but hide their environment.
+	hidden []int
+}
 
 // leftoverWait bounds stopLeftovers. A killed process ends at once unless it waits in the kernel,
 // as on a hung network file system.
@@ -27,16 +39,18 @@ const leftoverWait = 2 * time.Second
 // returns once no such process can run, or errLeftover after leftoverWait.
 //
 // On Linux a process that left the word's session and is not dumpable hides its environment.
-// When one of this user's started since born (the word's start, see started) and may be the
-// word's, stopLeftovers neither kills it nor ignores it: it waits for it to end, and returns
-// errLeftover if it is still running at the deadline.
+// verilex is a child subreaper there (see adopt), so a process the word started and left behind
+// becomes a child of verilex. A hidden child of verilex that started since born (the word's
+// start, see started) is the word's: stopLeftovers neither kills nor ignores it, but waits for it
+// to end and returns errLeftover if it still runs at the deadline. A hidden process with another
+// parent is not the word's and never counts.
 //
 // A process that leaves the word's session and also drops marker from its environment is out of
 // reach, because macOS cannot tell whose descendant it is. A word that does that on purpose could
 // as well lie in its report.
 //
 // A leader of 0 stops only the processes that carry marker, and a born of 0 waits for no hidden
-// process.
+// process. The children of verilex that stopLeftovers kills are reaped, so none is left a zombie.
 func stopLeftovers(leader int, born uint64, marker string) error {
 	if leader < 0 || leader == 1 {
 		// kill(-1) would signal every process this user may signal.
@@ -49,13 +63,25 @@ func stopLeftovers(leader int, born uint64, marker string) error {
 	}
 	self := os.Getpid()
 	deadline := time.Now().Add(leftoverWait)
+	// A child of verilex stays its child until verilex reaps it, so no other process reuses its pid.
+	reap := map[int]bool{}
+	defer func() { reapEnded(reap) }()
 	for {
-		pids, hidden, err := list(leader, born, marker)
+		found, err := list(leader, born, marker)
 		if err != nil {
 			return err
 		}
-		running := hidden
-		for _, pid := range pids {
+		// A word or frame step that execute started for another run at the same time is not
+		// this word's, even when it hides.
+		running := 0
+		waited.Lock()
+		for _, pid := range found.hidden {
+			if !waited.pids[pid] {
+				running++
+			}
+		}
+		waited.Unlock()
+		for _, pid := range found.kill {
 			if pid == self {
 				continue
 			}
@@ -67,6 +93,10 @@ func stopLeftovers(leader int, born uint64, marker string) error {
 			}
 			running++
 		}
+		for _, pid := range found.ours {
+			reap[pid] = true
+		}
+		reapEnded(reap)
 		if running == 0 {
 			return nil
 		}
@@ -76,3 +106,27 @@ func stopLeftovers(leader int, born uint64, marker string) error {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+// reapEnded reaps the children in reap that have ended and drops them, and drops any that is no
+// longer a child of verilex. It never reaps a process that execute waits for (see waited), so it
+// never takes the exit of a word or frame step that runs at the same time, as in onboarding trials.
+func reapEnded(reap map[int]bool) {
+	waited.Lock()
+	defer waited.Unlock()
+	for pid := range reap {
+		if waited.pids[pid] {
+			delete(reap, pid)
+			continue
+		}
+		var status syscall.WaitStatus
+		if got, err := syscall.Wait4(pid, &status, syscall.WNOHANG, nil); got == pid || err == syscall.ECHILD {
+			delete(reap, pid)
+		}
+	}
+}
+
+// waited holds the processes that execute started and waits for itself.
+var waited = struct {
+	sync.Mutex
+	pids map[int]bool
+}{pids: map[int]bool{}}

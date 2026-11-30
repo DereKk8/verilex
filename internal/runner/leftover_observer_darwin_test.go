@@ -27,12 +27,13 @@ func TestLeftoversIgnoresObserverArg(t *testing.T) {
 			t.Fatalf("the observer's arguments never named %s: %q, %v", marker, args, err)
 		}
 	}
-	pids, hidden, err := leftovers(0, 0, marker)
+	found, err := leftovers(0, 0, marker)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(pids, observer) || hidden != 0 {
-		t.Errorf("leftovers listed %v and %d hidden, with the observer %d that only names %s", pids, hidden, observer, marker)
+	pids, hidden := found.kill, found.hidden
+	if slices.Contains(pids, observer) || len(hidden) != 0 {
+		t.Errorf("leftovers listed %v and hidden %v, with the observer %d that only names %s", pids, hidden, observer, marker)
 	}
 	if !slices.Contains(pids, carrier) {
 		t.Errorf("leftovers listed %v without the process %d that carries %s", pids, carrier, marker)

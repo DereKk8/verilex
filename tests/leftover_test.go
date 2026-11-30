@@ -149,9 +149,9 @@ func fileExists(path string) bool {
 }
 
 // On Linux a process that left the word's session and is not dumpable hides the environment that
-// would show it is the word's, so verilex cannot tell that it is the word's, nor stop it. Because
-// it started while the word ran, the word ends inconclusive instead of green on evidence that
-// process may still change.
+// would show it is the word's. verilex, a child subreaper, finds it as its own child that started
+// while the word ran, so the word ends inconclusive instead of green on evidence that process may
+// still change.
 func TestWordWithHiddenProcessIsInconclusive(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("only Linux hides a process that is not dumpable")
@@ -168,16 +168,16 @@ func TestWordWithHiddenProcessIsInconclusive(t *testing.T) {
 	equal(t, record.Words[1].Reason, any("a process the word started did not stop"))
 }
 
-// A hidden process that starts while a word runs, in a session that began before the word, is
-// not the word's: a process the word started that left the word's session leads a new session.
-// The word stays green, because a browser tab or an agent that another program starts meanwhile
-// must not make it inconclusive.
-func TestHiddenProcessOfAnEarlierSessionIsNotTheWords(t *testing.T) {
+// A hidden process that starts while a word runs, in a session of its own, but that another
+// program started, as when another terminal runs ssh-agent, is not the word's: it is not a child
+// of verilex. The word stays green.
+func TestHiddenProcessAnotherProgramStartsIsNotTheWords(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("only Linux hides a process that is not dumpable")
 	}
 	out := t.TempDir()
-	// The session leader starts before the run and, once the word asks, forks a hidden child.
+	// The parent starts before the run and, once the word asks, forks a child that leads a session
+	// of its own and hides.
 	leader := exec.Command("python3", "-c", `import ctypes, os, sys, time
 out = sys.argv[1]
 os.setsid()
@@ -185,6 +185,7 @@ open(os.path.join(out, "ready"), "w").close()
 while not os.path.exists(os.path.join(out, "fork")):
     time.sleep(0.02)
 if os.fork() == 0:
+    os.setsid()
     ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
     with open(os.path.join(out, "child.tmp"), "w") as f:
         f.write(str(os.getpid()))

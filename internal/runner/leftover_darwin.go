@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"encoding/binary"
 	"os"
 	"slices"
 
@@ -51,12 +52,29 @@ func leftovers(leader int, _ uint64, marker string) ([]int, int, error) {
 // hides and stopLeftovers needs no start time.
 func started(int) (uint64, error) { return 0, nil }
 
-// carries reports whether a kern.procargs2 buffer holds marker as one of its NUL-terminated
-// strings. After argc, the buffer holds the executable path, the arguments and the environment;
-// an argument that is exactly marker names this word's evidence too.
+// carries reports whether the environment in a kern.procargs2 buffer holds marker as one of its
+// entries. The buffer holds argc, the executable path, NUL padding, the argc arguments and then
+// the environment, each string NUL-terminated. An argument is not matched, so a process that only
+// names marker, such as `pgrep -f VERILEX_RUN=<id>` watching a run, is not taken for the run's.
+// The padding cannot be told from an empty first argument, which this reads as padding, as ps does.
 func carries(args []byte, marker string) bool {
 	if len(args) < 4 {
 		return false
 	}
-	return bytes.Contains(slices.Concat([]byte{0}, args[4:], []byte{0}), []byte("\x00"+marker+"\x00"))
+	argc := int(binary.NativeEndian.Uint32(args[:4]))
+	rest := args[4:]
+	// The executable path, then the padding after it.
+	end := bytes.IndexByte(rest, 0)
+	if end < 0 {
+		return false
+	}
+	rest = bytes.TrimLeft(rest[end:], "\x00")
+	for range argc {
+		end = bytes.IndexByte(rest, 0)
+		if end < 0 {
+			return false
+		}
+		rest = rest[end+1:]
+	}
+	return bytes.Contains(slices.Concat([]byte{0}, rest, []byte{0}), []byte("\x00"+marker+"\x00"))
 }

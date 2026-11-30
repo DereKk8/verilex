@@ -588,28 +588,35 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 // rescanFrames scans again the evidence of every frame step that ran on the record's instance:
 // the record's own and those of the kept runs it continues, back to the launch. It returns the
 // cause of the first secret or unreadable entry found, and records it on that frame step: in the
-// record, or saved in the kept run's own record. A leak that an interrupted cleanup of a kept
-// run held counts as found, because that cleanup may have redacted it.
+// record, or saved in the kept run's own record. A cause already recorded on a kept run's frame
+// step, and a leak that an interrupted cleanup of a kept run held, count as found, because the
+// cleanup that recorded them may have redacted the secret. A cause on the record's own frame
+// steps was found when the run ran, which already made it inconclusive with its own reason.
 func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp) (string, error) {
 	first := ""
-	check := func(frames []Frame) (bool, error) {
+	check := func(frames []Frame, kept bool) (bool, error) {
 		changed := false
 		for i := range frames {
 			found, err := scan(frames[i].Evidence, patterns, holdLeak(record, dir))
 			if err != nil {
 				return false, err
 			}
-			if cause := found.Cause(); cause != "" {
+			cause := found.Cause()
+			if cause != "" {
 				changed = changed || found != frames[i].Scan
 				frames[i].Scan = found
-				if first == "" {
-					first = cause
-				}
+			} else if kept {
+				// A cleanup by an older verilex saved the cause on a kept run's frame step after
+				// it redacted the secret, and before it saved the record it cleaned up.
+				cause = frames[i].Scan.Cause()
+			}
+			if cause != "" && first == "" {
+				first = cause
 			}
 		}
 		return changed, nil
 	}
-	if _, err := check(record.Frame); err != nil {
+	if _, err := check(record.Frame, false); err != nil {
 		return "", err
 	}
 	for previous := record.Continues; previous != ""; {
@@ -621,7 +628,7 @@ func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp) (strin
 		if first == "" {
 			first = earlier.Late
 		}
-		changed, err := check(earlier.Frame)
+		changed, err := check(earlier.Frame, true)
 		if err != nil {
 			return "", err
 		}

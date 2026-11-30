@@ -505,3 +505,52 @@ func TestCleanupOfRunContinuingAnInterruptedCleanupKeepsLateSecret(t *testing.T)
 	done := verilex(t, root, env, "cleanup", last)
 	equal(t, done, output{2, "cleanup: done; " + last + " is now inconclusive: secret pattern in evidence stdout\n", ""})
 }
+
+// preHold is the last verilex whose cleanup recorded a late leak on the kept run's frame step
+// only after it redacted the secret, and did not yet hold the leak on the run it cleaned up.
+const preHold = "0f63a217bffe5648cf6701309c3fc32eb082395b"
+
+// olderVerilex builds the verilex of commit from this repository's history.
+func olderVerilex(t *testing.T, commit string) string {
+	t.Helper()
+	dir := t.TempDir()
+	archive := exec.Command("sh", "-c", `git -C .. archive "$1" | tar -x -C "$2"`, "sh", commit, dir)
+	if out, err := archive.CombinedOutput(); err != nil {
+		t.Fatalf("cannot extract verilex %s (a shallow clone lacks it): %v\n%s", commit, err, out)
+	}
+	build := exec.Command("go", "build", "-o", filepath.Join(dir, "verilex"), "./cmd/verilex")
+	build.Dir = dir
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("cannot build verilex %s: %v\n%s", commit, err, out)
+	}
+	return filepath.Join(dir, "verilex")
+}
+
+// A cleanup by an older verilex that recorded a late leak on the kept run's launch frame step,
+// after it redacted the secret, and then failed to save the run it cleaned up, leaves that run
+// inconclusive once this verilex retries the cleanup: the cause recorded on the frame step counts
+// as found. Issue #125 (S1).
+func TestRetriedCleanupAfterOlderCleanupKeepsRecordedLeak(t *testing.T) {
+	root := product(t)
+	older := olderVerilex(t, preHold)
+	env, kept, continued := lateSecretInKeptLaunch(t, root)
+	blocker := filepath.Join(recordOf(t, root, continued).Dir, "run.json.tmp")
+	if err := os.Mkdir(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd, stdout, stderr := command(root, env, "cleanup", continued)
+	cmd.Path, cmd.Args[0] = older, older
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if failed := (&process{cmd, stdout, stderr}).wait(t); failed.code != 2 || !strings.Contains(failed.stderr, "run.json.tmp") {
+		t.Fatalf("the older cleanup did not fail on the continued run's record: %+v", failed)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, recordOf(t, root, kept).Frame[0].Cause(), "secret pattern in evidence stdout")
+	equal(t, recordOf(t, root, continued).Late, "")
+	redactedOnly(t, root, kept)
+	retriedCleanupIsInconclusive(t, root, env, kept, continued)
+}

@@ -49,7 +49,8 @@ func skips(id string, labels ...string) string {
 }
 
 // age rewrites when every result was recorded: each pass in a ledger directory, resealed as a
-// writer that bypasses verilex would, or the history in a kept run's run.json.
+// writer that bypasses verilex would, or the history and the passes not yet recorded in a kept
+// run's run.json.
 func age(t *testing.T, path string, by time.Duration) {
 	t.Helper()
 	at := time.Now().Add(-by).UTC().Format(time.RFC3339)
@@ -65,6 +66,11 @@ func age(t *testing.T, path string, by time.Duration) {
 	}
 	for _, entry := range doc["history"].([]any) {
 		entry.(map[string]any)["recorded"] = at
+	}
+	if unrecorded, ok := doc["unrecorded"].(map[string]any); ok {
+		for _, entry := range unrecorded {
+			entry.(map[string]any)["recorded"] = at
+		}
 	}
 	data, err := json.Marshal(doc)
 	if err != nil {
@@ -157,6 +163,8 @@ func TestExpiredResultRunsLive(t *testing.T) {
 // proves and runs only the rest on it.
 func TestContinueRunsOnlyTheChangedWord(t *testing.T) {
 	root := curated(t)
+	// A kept run records no pass before cleanup, so a fresh run puts one on record for plan to read.
+	green(t, root, nil, chain)
 	kept := green(t, root, nil, chain, "--keep")
 	store := stores(t, root)
 	equal(t, len(store), 1)
@@ -237,6 +245,7 @@ func TestContinueRefusesToRunAStateChangingWordAgain(t *testing.T) {
 // Rule: a provisional or drift-suspect word never skips, in plan, run or --continue.
 func TestDriftSuspectWordNeverSkips(t *testing.T) {
 	root := curated(t)
+	green(t, root, nil, chain)
 	kept := green(t, root, nil, chain, "--keep")
 	items := feature(root, "items.md")
 	original := read(t, items)
@@ -314,4 +323,51 @@ func headline(reason string) string {
 		return string(runes[:299]) + "…"
 	}
 	return reason
+}
+
+// Rule: a kept run proves nothing for a fresh instance until `verilex cleanup` ends it green,
+// because tearing its instance down can still turn it inconclusive.
+func TestKeptRunProvesNothingUntilCleanupEndsItGreen(t *testing.T) {
+	root := product(t)
+	appendTo(t, filepath.Join(root, ".verilex", "frame", "cleanup"), "\nif os.environ.get(\"LEAK\"):\n    print(\"leak ghp_\" + \"A\" * 36)\n")
+	admitted(t, root)
+	leak := map[string]string{"LEAK": "1"}
+
+	kept := green(t, root, nil, chain, "--keep")
+	equal(t, plan(t, root, chain).stdout, "plan: skip 0, run 3; store-open: no green result on record\n")
+	done := verilex(t, root, leak, "cleanup", kept.Run)
+	equal(t, done.code, 2)
+	equal(t, *recordOf(t, root, kept.Run).Verdict, "inconclusive")
+	equal(t, plan(t, root, chain).stdout, "plan: skip 0, run 3; store-open: no green result on record\n")
+	equal(t, len(passes(t, ledgerDir(root))), 0)
+
+	kept = green(t, root, nil, chain, "--keep")
+	equal(t, verilex(t, root, nil, "cleanup", kept.Run).stdout, "cleanup: done\n")
+	equal(t, plan(t, root, chain).stdout, "plan: skip 3, run 0\n"+skips(kept.Run, "store-open", "item-stored apple", "item-listed apple"))
+}
+
+// Rule: a kept run's passes carry the time the run proved them, not the time of its cleanup, so a
+// kept run cleaned up late never stretches a result past 7 days.
+func TestKeptRunPassesKeepTheRunsTime(t *testing.T) {
+	root := curated(t)
+	kept := green(t, root, nil, chain, "--keep")
+	age(t, filepath.Join(kept.Dir, "run.json"), 8*24*time.Hour)
+	equal(t, verilex(t, root, nil, "cleanup", kept.Run).stdout, "cleanup: done\n")
+	equal(t, plan(t, root, chain).stdout, "plan: skip 0, run 3; store-open: no green result on record\n")
+	equal(t, len(passes(t, ledgerDir(root))), 0)
+
+	// A kept run cleaned up soon after it ran records passes dated when the run proved them.
+	kept = green(t, root, nil, chain, "--keep")
+	age(t, filepath.Join(kept.Dir, "run.json"), 3*24*time.Hour)
+	equal(t, verilex(t, root, nil, "cleanup", kept.Run).stdout, "cleanup: done\n")
+	equal(t, plan(t, root, chain).stdout, "plan: skip 3, run 0\n"+skips(kept.Run, "store-open", "item-stored apple", "item-listed apple"))
+	for _, p := range passes(t, ledgerDir(root)) {
+		at, err := time.Parse(time.RFC3339, p.fields["recorded"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if age := time.Since(at); age < 71*time.Hour || age > 73*time.Hour {
+			t.Fatalf("pass %s is dated %s, not when run %s proved it", p.path, at, kept.Run)
+		}
+	}
 }

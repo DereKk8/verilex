@@ -1,6 +1,6 @@
 # Continuing a kept instance
 
-`verilex run --keep` leaves its instance alive and records its **history**: every word that drove it, in order, with its stamp and verdict. `verilex run --continue <run> '<chain>'` takes that instance over instead of launching one:
+`verilex run --keep` leaves its instance alive and records its **history**: every word that drove it, in order, with its stamp and verdict. Its green steps enter the [shared ledger](skipping.md#the-shared-ledger) only when `verilex cleanup <run>` ends the run and the run is not inconclusive. `verilex run --continue <run> '<chain>'` takes that instance over instead of launching one:
 
 1. It decides, before touching anything, which steps the instance already proves. It skips the longest prefix of the chain whose steps each match the instance's next history entry with the same stamp, under the same rules as above (green, evidence present, younger than 7 days, every word admitted). Every step after that prefix runs live on the instance.
 2. It runs the project's `refresh` frame step, which brings the instance up to the current checkout while keeping its states, then the doctor. A failing `refresh` or doctor makes the run `inconclusive`.

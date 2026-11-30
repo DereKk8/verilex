@@ -128,7 +128,13 @@ type Record struct {
 	ContinuedBy string `json:"continued_by,omitempty"`
 	// History lists, in order, every word that has driven a kept instance, across the runs that
 	// continued it; `verilex run --continue` decides from it what the instance already proves.
-	History []ledger.Entry   `json:"history,omitempty"`
+	History []ledger.Entry `json:"history,omitempty"`
+	// Unrecorded holds, by slot, the passes a kept run proved until `verilex cleanup` ends it:
+	// they enter the ledger then, and only when the run is not inconclusive.
+	Unrecorded map[string]ledger.Entry `json:"unrecorded,omitempty"`
+	// Ledger is the ledger directory a kept run used, so `verilex cleanup` records Unrecorded
+	// there whatever VERILEX_LEDGER cleanup itself runs with.
+	Ledger  string           `json:"ledger,omitempty"`
 	Frame   []Frame          `json:"frame"`
 	Words   []WordRecord     `json:"words"`
 	Verdict *verdict.Verdict `json:"verdict"`
@@ -154,12 +160,18 @@ type Record struct {
 	Finished     string        `json:"finished,omitempty"`
 }
 
+// StateHome is verilex's state directory: VERILEX_HOME when it is set, ~/.local/state/verilex otherwise.
+// It is absolute, so the paths a run record keeps name the same files from any working directory.
 func StateHome() string {
-	if home := os.Getenv("VERILEX_HOME"); home != "" {
-		return home
+	home := os.Getenv("VERILEX_HOME")
+	if home == "" {
+		user, _ := os.UserHomeDir()
+		home = filepath.Join(user, ".local", "state", "verilex")
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "state", "verilex")
+	if abs, err := filepath.Abs(home); err == nil {
+		home = abs
+	}
+	return home
 }
 
 func RunsDir(project dictionary.Project) string {

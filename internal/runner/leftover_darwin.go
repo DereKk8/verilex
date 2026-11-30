@@ -12,12 +12,13 @@ import (
 const zombie = 5
 
 // leftovers lists the processes that can still run and are in the leader's session or process
-// group (when leader is not 0) or carry marker in their environment. A process that ends while it is read is skipped,
-// and so is one whose environment this user may not read.
-func leftovers(leader int, marker string) ([]int, error) {
+// group (when leader is not 0) or carry marker in their environment. A process that ends while it
+// is read is skipped, and so is one whose environment this user may not read. It counts no hidden
+// process, so it ignores born.
+func leftovers(leader int, _ uint64, marker string) ([]int, int, error) {
 	procs, err := unix.SysctlKinfoProcSlice("kern.proc.all")
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	uid := uint32(os.Getuid())
 	var pids []int
@@ -43,8 +44,12 @@ func leftovers(leader int, marker string) ([]int, error) {
 			pids = append(pids, pid)
 		}
 	}
-	return pids, nil
+	return pids, 0, nil
 }
+
+// started returns 0: macOS shows the environment of every process of this user, so no process
+// hides and stopLeftovers needs no start time.
+func started(int) (uint64, error) { return 0, nil }
 
 // carries reports whether a kern.procargs2 buffer holds marker as one of its NUL-terminated
 // strings. After argc, the buffer holds the executable path, the arguments and the environment;

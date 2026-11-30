@@ -26,12 +26,18 @@ const leftoverWait = 2 * time.Second
 // in its environment, even when it moved to a session of its own and its parent ended. It
 // returns once no such process can run, or errLeftover after leftoverWait.
 //
+// On Linux a process that left the word's session and is not dumpable hides its environment.
+// When one of this user's started since born (the word's start, see started) and may be the
+// word's, stopLeftovers neither kills it nor ignores it: it waits for it to end, and returns
+// errLeftover if it is still running at the deadline.
+//
 // A process that leaves the word's session and also drops marker from its environment is out of
 // reach, because macOS cannot tell whose descendant it is. A word that does that on purpose could
 // as well lie in its report.
 //
-// A leader of 0 stops only the processes that carry marker.
-func stopLeftovers(leader int, marker string) error {
+// A leader of 0 stops only the processes that carry marker, and a born of 0 waits for no hidden
+// process.
+func stopLeftovers(leader int, born uint64, marker string) error {
 	if leader < 0 || leader == 1 {
 		// kill(-1) would signal every process this user may signal.
 		return errors.New("no process group to stop")
@@ -44,11 +50,11 @@ func stopLeftovers(leader int, marker string) error {
 	self := os.Getpid()
 	deadline := time.Now().Add(leftoverWait)
 	for {
-		pids, err := list(leader, marker)
+		pids, hidden, err := list(leader, born, marker)
 		if err != nil {
 			return err
 		}
-		running := 0
+		running := hidden
 		for _, pid := range pids {
 			if pid == self {
 				continue

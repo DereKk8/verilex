@@ -3,6 +3,7 @@ package tests
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -13,15 +14,21 @@ import (
 )
 
 // leftover is a process a word starts and leaves running. It records its pid, waits until the
-// test releases it, and then changes the word's evidence. Its mode says how it leaves the word:
+// test or a later word releases it, then changes the word's evidence and records that it did. Its mode says how it leaves the word:
 // as a plain background child, in a process group or a session of its own, or as a daemon that
-// forks twice so that no process the word started is its parent.
+// forks twice so that no process the word started is its parent. A hidden one also leaves the
+// session and then makes itself not dumpable, as ssh-agent does, so that Linux shows its
+// environment to no other process of the user.
 const leftover = `import os, sys, time
 mode, action, out = sys.argv[1:4]
 if mode == "group":
     os.setpgid(0, 0)
 elif mode == "session":
     os.setsid()
+elif mode == "hidden":
+    import ctypes
+    os.setsid()
+    ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
 elif mode == "daemon":
     if os.fork():
         os._exit(0)
@@ -39,6 +46,7 @@ if action == "token":
         f.write("late ghp_" + "A" * 36 + "\n")
 elif action == "exit":
     os.remove(os.path.join(evidence, "exit"))
+open(os.path.join(out, "wrote"), "w").close()
 `
 
 // startsLeftover adds a word that starts the leftover and waits until it runs, then reports.
@@ -90,9 +98,10 @@ func waitGone(pid int, wait time.Duration) bool {
 	return !alive(pid)
 }
 
-// A process the word leaves behind ends before verilex reads the word's evidence, however it left
-// the word, so it can never change evidence that verilex already judged: the run stays green on
-// the evidence it read, the exit file stays, and no token appears after the scan.
+// A process the word leaves behind ends when the word ends, however it left the word, so it can
+// never change evidence that verilex already judged. A later word of the chain releases it and
+// gives it time to write: the run stays green on the evidence it read, the exit file stays, and
+// no token appears after the scan.
 func TestWordLeavesNoProcessToChangeItsEvidence(t *testing.T) {
 	for _, tc := range []struct{ mode, action string }{
 		{"background", "token"},
@@ -105,7 +114,11 @@ func TestWordLeavesNoProcessToChangeItsEvidence(t *testing.T) {
 		t.Run(tc.mode+"-"+tc.action, func(t *testing.T) {
 			root := product(t)
 			env := startsLeftover(t, root, tc.mode, tc.action, `echo '{"verdict": "pass", "observation": "fine"}'`+"\n")
-			done := verilex(t, root, env, "run", "store-open | store-watched")
+			addWord(t, root, "store-released", `touch "$LEFTOVER_OUT/go"
+for i in $(seq 25); do [ -f "$LEFTOVER_OUT/wrote" ] && break; sleep 0.02; done
+echo '{"verdict": "pass", "observation": "fine"}'
+`)
+			done := verilex(t, root, env, "run", "store-open | store-watched | store-released")
 			equal(t, done.code, 0)
 			pid, err := strconv.Atoi(read(t, filepath.Join(env["LEFTOVER_OUT"], "pid")))
 			if err != nil {
@@ -114,11 +127,11 @@ func TestWordLeavesNoProcessToChangeItsEvidence(t *testing.T) {
 			if !waitGone(pid, 2*time.Second) {
 				t.Errorf("process %d that the word started outlived the run", pid)
 			}
-			// Released, a process that outlived the run changes the evidence at once.
-			write(t, filepath.Join(env["LEFTOVER_OUT"], "go"), "", 0600)
-			waitGone(pid, 5*time.Second)
+			if fileExists(filepath.Join(env["LEFTOVER_OUT"], "wrote")) {
+				t.Errorf("process %d that the word started changed its evidence while a later word ran", pid)
+			}
 			record := lastRun(t, root)
-			equal(t, verdicts(record), []string{"green", "green"})
+			equal(t, verdicts(record), []string{"green", "green", "green"})
 			evidence := record.Words[1].Evidence
 			if exit := readOptional(filepath.Join(evidence, "exit")); exit != "0\n" {
 				t.Errorf("exit file reads %q, want \"0\\n\"", exit)
@@ -127,6 +140,85 @@ func TestWordLeavesNoProcessToChangeItsEvidence(t *testing.T) {
 				t.Errorf("late.txt in the word's evidence after the scan: %q", late)
 			}
 		})
+	}
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// On Linux a process that left the word's session and is not dumpable hides the environment that
+// would show it is the word's, so verilex cannot tell that it is the word's, nor stop it. Because
+// it started while the word ran, the word ends inconclusive instead of green on evidence that
+// process may still change.
+func TestWordWithHiddenProcessIsInconclusive(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux hides a process that is not dumpable")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every process's environment")
+	}
+	root := product(t)
+	env := startsLeftover(t, root, "hidden", "token", `echo '{"verdict": "pass", "observation": "fine"}'`+"\n")
+	done := verilex(t, root, env, "run", "store-open | store-watched")
+	equal(t, done.code, 2)
+	record := lastRun(t, root)
+	equal(t, verdicts(record), []string{"green", "inconclusive"})
+	equal(t, record.Words[1].Reason, any("a process the word started did not stop"))
+}
+
+// A hidden process that starts while a word runs, in a session that began before the word, is
+// not the word's: a process the word started that left the word's session leads a new session.
+// The word stays green, because a browser tab or an agent that another program starts meanwhile
+// must not make it inconclusive.
+func TestHiddenProcessOfAnEarlierSessionIsNotTheWords(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux hides a process that is not dumpable")
+	}
+	out := t.TempDir()
+	// The session leader starts before the run and, once the word asks, forks a hidden child.
+	leader := exec.Command("python3", "-c", `import ctypes, os, sys, time
+out = sys.argv[1]
+os.setsid()
+open(os.path.join(out, "ready"), "w").close()
+while not os.path.exists(os.path.join(out, "fork")):
+    time.sleep(0.02)
+if os.fork() == 0:
+    ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
+    with open(os.path.join(out, "child.tmp"), "w") as f:
+        f.write(str(os.getpid()))
+    os.rename(os.path.join(out, "child.tmp"), os.path.join(out, "child"))
+    time.sleep(30)
+    os._exit(0)
+time.sleep(30)
+`, out)
+	if err := leader.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if pid, err := strconv.Atoi(readOptional(filepath.Join(out, "child"))); err == nil {
+			syscall.Kill(pid, syscall.SIGKILL)
+		}
+		leader.Process.Kill()
+		leader.Wait()
+	})
+	for !fileExists(filepath.Join(out, "ready")) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	root := product(t)
+	addWord(t, root, "store-watched", `touch "$OUT/fork"
+while [ ! -f "$OUT/child" ]; do sleep 0.02; done
+echo '{"verdict": "pass", "observation": "fine"}'
+`)
+	done := verilex(t, root, map[string]string{"OUT": out}, "run", "store-open | store-watched")
+	equal(t, done.code, 0)
+	pid, err := strconv.Atoi(read(t, filepath.Join(out, "child")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !alive(pid) {
+		t.Errorf("verilex stopped process %d, which is not the word's", pid)
 	}
 }
 
@@ -229,4 +321,33 @@ func TestCleanupOfKeptRunFindsLateSecretInFrameEvidence(t *testing.T) {
 	}
 	equal(t, verilex(t, root, nil, "runs").stdout, id+"  inconclusive  cleanup=done  store-open\n")
 	noSecret(t, root, done, "ghp_"+strings.Repeat("A", 36))
+}
+
+// A secret that a kept instance's process writes into the launch's evidence is found when the
+// run that continued it is cleaned up, and it is recorded on the launch frame step, which the
+// kept run recorded, so the record names the evidence that holds it.
+func TestCleanupOfContinuedRunRecordsLateSecretOnLaunchFrame(t *testing.T) {
+	root := product(t)
+	env := launchLeaves(t, root)
+	admitted(t, root, "store-open")
+	kept := keptRun(t, verilex(t, root, env, "run", "--keep", "store-open"))
+	continued := keptRun(t, verilex(t, root, env, "run", "--continue", kept, "--keep", "store-open | item-stored apple"))
+	write(t, filepath.Join(env["LEFTOVER_OUT"], "go"), "", 0600)
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && !fileExists(filepath.Join(env["LEFTOVER_OUT"], "wrote")); time.Sleep(20 * time.Millisecond) {
+	}
+	done := verilex(t, root, env, "cleanup", continued)
+	equal(t, done, output{2, "cleanup: done; " + continued + " is now inconclusive: secret pattern in evidence stdout\n", ""})
+	launch := recordOf(t, root, kept).Frame[0]
+	equal(t, launch.Step, "launch")
+	equal(t, launch.Cause(), "secret pattern in evidence stdout")
+}
+
+// keptRun is the id of the run that a green `verilex run --keep` kept, from its tear-down line.
+func keptRun(t *testing.T, done output) string {
+	t.Helper()
+	_, id, found := strings.Cut(done.stdout, "kept: tear down with `verilex cleanup ")
+	if done.code != 0 || !found {
+		t.Fatalf("no kept run: %+v", done)
+	}
+	return strings.TrimSuffix(strings.TrimSpace(id), "`")
 }

@@ -41,6 +41,13 @@ func execute(argv []string, evidence string, env []string, timeout int, stdin st
 	if err = cmd.Start(); err != nil {
 		return nil, err
 	}
+	// The word cannot end before Wait reaps it, so its start time is still there to read.
+	born, err := started(cmd.Process.Pid)
+	if err != nil {
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		cmd.Wait()
+		return nil, err
+	}
 	finished := make(chan error, 1)
 	go func() { finished <- cmd.Wait() }()
 	timer := time.NewTimer(time.Duration(timeout) * time.Second)
@@ -68,7 +75,7 @@ func execute(argv []string, evidence string, env []string, timeout int, stdin st
 	}
 	var lingering error
 	if alone {
-		if lingering = stopLeftovers(cmd.Process.Pid, "VERILEX_EVIDENCE="+evidence); lingering != nil && !errors.Is(lingering, errLeftover) {
+		if lingering = stopLeftovers(cmd.Process.Pid, born, "VERILEX_EVIDENCE="+evidence); lingering != nil && !errors.Is(lingering, errLeftover) {
 			return nil, lingering
 		}
 	}

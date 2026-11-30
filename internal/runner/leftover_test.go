@@ -16,7 +16,7 @@ func TestExecuteReportsAProcessThatDidNotStop(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root may stop init")
 	}
-	list = func(int, string) ([]int, error) { return []int{1}, nil }
+	list = func(int, uint64, string) ([]int, int, error) { return []int{1}, 0, nil }
 	t.Cleanup(func() { list = leftovers })
 	evidence := filepath.Join(t.TempDir(), "word")
 	started := time.Now()
@@ -37,8 +37,12 @@ func TestExecuteReportsAProcessThatDidNotStop(t *testing.T) {
 }
 
 func BenchmarkLeftovers(b *testing.B) {
+	born, err := started(os.Getpid())
+	if err != nil {
+		b.Fatal(err)
+	}
 	for b.Loop() {
-		if _, err := leftovers(1<<30, "VERILEX_EVIDENCE=/nowhere"); err != nil {
+		if _, _, err := leftovers(1<<30, born, "VERILEX_EVIDENCE=/nowhere"); err != nil {
 			b.Fatal(err)
 		}
 	}

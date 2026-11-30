@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "summary": "Makes a word inconclusive when a hidden Linux process is its own (verilex, a child subreaper, is its parent), records a late leak on the kept run's frame, and matches the macOS marker only in the environment.",
+  "files": [
+    {
+      "path": "internal/runner/leftover_linux.go",
+      "summary": "Lists the hidden children of verilex that started since the word, and the zombie children to reap.",
+      "annotations": [
+        {
+          "newRange": [89, 94],
+          "summary": "list sends every zombie child of verilex to the reap list instead of skipping it.",
+          "rationale": "As child subreaper, verilex inherits every orphan, so an orphan that ends stays a zombie of verilex unless verilex reaps it. TestEndedOrphanIsReaped fails without this. reapEnded skips processes execute itself waits for, so a concurrent trial's word keeps its exit status.",
+          "author": "fm/verilex-fix-120"
+        },
+        {
+          "newRange": [115, 149],
+          "summary": "hides counts a hidden process only when verilex is its parent and it started at or after born; adopt sets the subreaper once.",
+          "rationale": "The session rule of 6209b88 counted unrelated hidden processes (zero-trust A1: ssh-agent, a parallel run's daemon, a second test lane). With verilex as subreaper, parentage attributes the orphan exactly. Verified: the A1 and A2 scripts are green for the unrelated run, the A3 two-lane suite passes, and TestHiddenProcessAnotherProgramStartsIsNotTheWords fails on 6209b88 and with the parent check removed. Unverified: the start-time check has no failing test (issue 124).",
+          "author": "fm/verilex-fix-120"
+        }
+      ]
+    },
+    {
+      "path": "internal/runner/leftover.go",
+      "summary": "stopLeftovers waits for the word's hidden children and reaps the children it kills.",
+      "annotations": [
+        {
+          "newRange": [77, 84],
+          "summary": "stopLeftovers counts a hidden process as running unless execute waits for it as a leader.",
+          "rationale": "Onboarding runs trials in parallel in one process, so another trial's word leader is also a child of verilex that started since born. If such a leader hid its environment, it would count without this check.",
+          "author": "fm/verilex-fix-120"
+        },
+        {
+          "newRange": [109, 132],
+          "summary": "reapEnded calls wait4 with WNOHANG on each reap candidate, under the waited lock.",
+          "rationale": "A child of verilex keeps its pid until verilex reaps it, so wait4 on a pid from the reap list cannot take another process's status. A pid that execute waits for is dropped, so its own Wait gets the exit. TestStoppedOrphanIsReaped fails without the reaping.",
+          "author": "fm/verilex-fix-120"
+        }
+      ]
+    },
+    {
+      "path": "internal/runner/execute.go",
+      "summary": "Sets the subreaper before a word starts and records each started process as one that execute waits for.",
+      "annotations": [
+        {
+          "newRange": [41, 64],
+          "summary": "execute calls adopt for a word, then starts the process and records its pid in waited under one lock.",
+          "rationale": "Because Start and the record happen under one lock, reapEnded can never see a fresh leader before it is recorded. The start-time read follows, because a zombie keeps /proc/<pid>/stat until Wait reaps it.",
+          "author": "fm/verilex-fix-120"
+        }
+      ]
+    },
+    {
+      "path": "internal/runner/runner.go",
+      "summary": "Saves a kept run's record when cleanup of a continuing run finds a late leak in its frames.",
+      "annotations": [
+        {
+          "newRange": [593, 597],
+          "summary": "rescanFrames saves the predecessor record only when a frame's scan result changed.",
+          "rationale": "Before, the scan was set on a copy that was dropped, so no record named the frame that held the secret (issue 120 S4). Verified by TestCleanupOfContinuedRunRecordsLateSecretOnLaunchFrame and the verify-verilex cleanup scenario.",
+          "author": "fm/verilex-fix-120"
+        }
+      ]
+    },
+    {
+      "path": "internal/runner/leftover_darwin.go",
+      "summary": "Matches the marker only in the environment part of kern.procargs2.",
+      "annotations": [
+        {
+          "newRange": [64, 79],
+          "summary": "carries skips the executable path, padding and argc arguments before it searches the environment.",
+          "rationale": "TestLeftoversIgnoresObserverArg failed on test-macos with the observer listed. After this change, test-macos passed on 6209b88.",
+          "author": "fm/verilex-fix-120"
+        }
+      ]
+    }
+  ]
+}

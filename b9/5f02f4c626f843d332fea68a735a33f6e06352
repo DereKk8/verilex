@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "summary": "Onboarding re-runs alone a trial that a lingering process made inconclusive, and new tests cover the hidden-process start-time rule and the waited exclusion.",
+  "files": [
+    {
+      "path": "internal/onboarding/trials.go",
+      "summary": "Runs each blamed trial a second time on its own after the parallel batch.",
+      "annotations": [
+        {
+          "newRange": [128, 134],
+          "summary": "trials re-runs each trial whose record Lingered, one at a time, after every parallel trial ended, and keeps the second result.",
+          "rationale": "verilex is one child subreaper for every trial, so a hidden process from one trial's launch can be adopted while another trial's word runs, and that word is blamed. If no other trial runs, attribution is exact again, so the alone result is correct. The first attempt never gives a false green, because the parallel phase can only over-blame. TestConcurrentTrialIsNotBlamedForAnotherTrialsHiddenProcess fails without this block (mutant m10), and verify-verilex onboard showed 01-healthy-store-open-alone and onboarded. A trial blamed for an unstoppable process of its own runs twice, which costs time only on that path.",
+          "author": "fm/verilex-fix-124"
+        }
+      ]
+    },
+    {
+      "path": "internal/runner/leftover.go",
+      "summary": "Exposes whether a run's word lingered, next to the error that owns that reason.",
+      "annotations": [
+        {
+          "newRange": [18, 23],
+          "summary": "Record.Lingered reports a word whose reason is errLeftover's text, so onboarding never copies the reason string.",
+          "rationale": "errLeftover owns the reason, so the check belongs beside it. A word that reports that exact text itself triggers one extra alone run, which only costs time.",
+          "author": "fm/verilex-fix-124"
+        }
+      ]
+    },
+    {
+      "path": "tests/leftover_test.go",
+      "summary": "Bounds the helper wait and adds the onboarding regression test.",
+      "annotations": [
+        {
+          "newRange": [219, 255],
+          "summary": "startHelper waits on the helper's ready file, its exit and a 10 s deadline together, and writes stderr to a file.",
+          "rationale": "A pipe would make Wait block until the helper's forked child closes it, which takes 30 s. With a python3 that exits at once, the test now fails with that stderr in 0.00 s, while main panics on the package timeout.",
+          "author": "fm/verilex-fix-124"
+        },
+        {
+          "newRange": [385, 429],
+          "summary": "The onboarding test delays the defect trial's hidden launch process until the healthy trial's word runs, and expects onboarded.",
+          "rationale": "This test reproduced #135 S2 before the fix and passed 3 of 3 after it. If a slow machine breaks the overlap, the test passes without exercising the re-run, so it can be vacuous but never flaky.",
+          "author": "fm/verilex-fix-124"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "summary": "A kept run's passes enter the ledger only when verilex cleanup ends the run not inconclusive, dated when the run proved them.",
+  "files": [
+    {
+      "path": "internal/runner/runner.go",
+      "summary": "Moves a kept run's ledger write from the end of the run to verilex cleanup.",
+      "annotations": [
+        {
+          "newRange": [
+            168,
+            176
+          ],
+          "summary": "Execute computes passes after cleanup, and a kept run stores them in Record.Unrecorded instead of the ledger.",
+          "rationale": "Cleanup of a kept instance can still turn the run inconclusive, so a pass written at run end could stand for an untrusted run (issue #119). The computation stays after cleanup because a draft that moved it earlier recorded passes of a non-kept run that cleanup turned inconclusive; TestUnclearFootprintIsNeverSkipped caught that.",
+          "author": "fm/verilex-fix-119"
+        },
+        {
+          "newRange": [
+            497,
+            512
+          ],
+          "summary": "Cleanup clears Unrecorded and saves the record before it writes the held passes, and writes them only when the verdict is not inconclusive.",
+          "rationale": "Clearing first means a crash between save and write loses passes, which only costs a re-run, and never records them twice. A kept run that another run continues never gets cleanup, so its passes are dropped on purpose. Verified by TestKeptRunProvesNothingUntilCleanupEndsItGreen and a verify-verilex session (plan runs after an inconclusive cleanup, skips after a green one).",
+          "author": "fm/verilex-fix-119"
+        }
+      ]
+    },
+    {
+      "path": "tests/plan_test.go",
+      "summary": "Adds the issue #119 regression test and keeps two older tests' plan reasons.",
+      "annotations": [
+        {
+          "newRange": [
+            327,
+            347
+          ],
+          "summary": "TestKeptRunProvesNothingUntilCleanupEndsItGreen drives plan before cleanup, after an inconclusive cleanup, and after a green cleanup.",
+          "rationale": "The cleanup frame leaks a token only when LEAK is set, so the frame is admitted once and the same words serve both kept runs. The test fails on main at the before-cleanup and after-inconclusive-cleanup plans.",
+          "author": "fm/verilex-fix-119"
+        },
+        {
+          "newRange": [
+            166,
+            167
+          ],
+          "summary": "A fresh green run puts passes on record, because the kept run no longer does before cleanup.",
+          "rationale": "Without it the fresh-plan reason becomes 'no green result on record', which would stop the test from checking that a changed word, not a missing pass, forces the run.",
+          "author": "fm/verilex-fix-119"
+        },
+        {
+          "newRange": [
+            348,
+            373
+          ],
+          "summary": "TestKeptRunPassesKeepTheRunsTime ages a kept run's held passes, cleans it up, and checks the pass dates in the ledger.",
+          "rationale": "Zero-trust finding D1: dating at cleanup let a late cleanup stretch a result past 7 days. An 8-day-old kept run now records no pass, and a 3-day-old one records passes dated 3 days back. The test fails at d85cf6a.",
+          "author": "fm/verilex-fix-119"
+        }
+      ]
+    },
+    {
+      "path": "internal/ledger/store.go",
+      "summary": "Store.add dates each pass with its entry's own time instead of the write time.",
+      "annotations": [
+        {
+          "newRange": [
+            283,
+            292
+          ],
+          "summary": "Store.add uses the entry's Recorded time when it parses and is in the past, and refuses an entry 7 days old or older.",
+          "rationale": "A kept run's passes are written only at cleanup, so the write time can be days after the proof (D1). An unreadable or future date falls back to now, which matches the old behavior for writers that give no date; every runner entry carries one. Verified by TestKeptRunPassesKeepTheRunsTime and the verify-verilex 'kept run cleaned up late' scenario (pass dated 3 s before cleanup).",
+          "author": "fm/verilex-fix-119"
+        }
+      ]
+    }
+  ]
+}

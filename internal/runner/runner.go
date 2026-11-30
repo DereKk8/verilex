@@ -402,8 +402,9 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 		return WordRecord{}, err
 	}
 	started := time.Now()
-	code, err := execute(append([]string{step.Word.Run()}, step.Argv...), evidence, environment(r.project, &r.record, evidence, r.env), step.Word.Timeout, string(stdin))
-	if err != nil {
+	code, err := execute(append([]string{step.Word.Run()}, step.Argv...), evidence, environment(r.project, &r.record, evidence, r.env), step.Word.Timeout, string(stdin), true)
+	lingering := errors.Is(err, errLeftover)
+	if err != nil && !lingering {
 		return WordRecord{}, err
 	}
 	// The report is judged as the word wrote it, because redacting two secret keys alike would
@@ -431,6 +432,10 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 	if hidden && found.Leak == "" {
 		found.Leak = "stdout"
 	}
+	if lingering {
+		judged.Verdict = verdict.Inconclusive
+		judged.Reason = errLeftover.Error()
+	}
 	if cause := found.Cause(); cause != "" {
 		judged.Verdict = verdict.Inconclusive
 		judged.Reason = cause
@@ -440,7 +445,7 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 
 func (r *Run) frame(step, label string) (Frame, error) {
 	evidence := filepath.Join(r.record.Dir, "frame-"+label)
-	code, err := execute([]string{r.project.Frame(step)}, evidence, environment(r.project, &r.record, evidence, r.env), frameTimeout, "")
+	code, err := execute([]string{r.project.Frame(step)}, evidence, environment(r.project, &r.record, evidence, r.env), frameTimeout, "", false)
 	if err != nil {
 		return Frame{}, err
 	}
@@ -484,12 +489,24 @@ func Cleanup(project dictionary.Project, record *Record, dir string) error {
 func cleanup(project dictionary.Project, record *Record, dir string, env Env) error {
 	defer os.RemoveAll(record.pycache())
 	evidence := filepath.Join(dir, "frame-cleanup")
-	code, err := execute([]string{project.Frame("cleanup")}, evidence, environment(project, record, evidence, env), frameTimeout, "")
+	code, err := execute([]string{project.Frame("cleanup")}, evidence, environment(project, record, evidence, env), frameTimeout, "", false)
 	if err != nil {
 		return err
 	}
+	// The instance is torn down, so nothing the run's frame steps and words started may run on:
+	// each of them carries the run's VERILEX_RUN. A process launch left behind may have written
+	// into a frame step's evidence after verilex scanned it, so each is scanned again once none
+	// runs.
+	lingering := stopLeftovers(0, "VERILEX_RUN="+record.owner())
+	if lingering != nil && !errors.Is(lingering, errLeftover) {
+		return lingering
+	}
 	f := Frame{Step: "cleanup", Exit: code, Evidence: evidence}
 	p, err := patterns(project)
+	if err != nil {
+		return err
+	}
+	late, err := rescanFrames(record, dir, p)
 	if err != nil {
 		return err
 	}
@@ -521,12 +538,56 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 		record.Verdict = ptr(verdict.Inconclusive)
 		record.Reason = ptr("evidence did not survive cleanup")
 	}
+	if lingering != nil {
+		record.Verdict = ptr(verdict.Inconclusive)
+		record.Reason = ptr("a process the run started did not stop")
+	}
+	if late != "" {
+		record.Verdict = ptr(verdict.Inconclusive)
+		record.Reason = ptr(late)
+	}
 	if cause := f.Cause(); cause != "" {
 		record.Verdict = ptr(verdict.Inconclusive)
 		record.Reason = ptr(cause)
 	}
 	record.Finished = now()
 	return Save(dir, record)
+}
+
+// rescanFrames scans again the evidence of every frame step that ran on the record's instance:
+// the record's own and those of the kept runs it continues, back to the launch. It returns the
+// cause of the first secret or unreadable entry found, and records it on that frame step.
+func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp) (string, error) {
+	first := ""
+	check := func(frames []Frame) error {
+		for i := range frames {
+			found, err := scan(frames[i].Evidence, patterns)
+			if err != nil {
+				return err
+			}
+			if cause := found.Cause(); cause != "" {
+				frames[i].Scan = found
+				if first == "" {
+					first = cause
+				}
+			}
+		}
+		return nil
+	}
+	if err := check(record.Frame); err != nil {
+		return "", err
+	}
+	for previous := record.Continues; previous != ""; {
+		earlier, err := ReadRecord(filepath.Join(filepath.Dir(dir), previous, "run.json"))
+		if err != nil {
+			return "", err
+		}
+		if err = check(earlier.Frame); err != nil {
+			return "", err
+		}
+		previous = earlier.Continues
+	}
+	return first, nil
 }
 
 // environment is what a frame step or word runs with. Python keeps its bytecode in the run's own

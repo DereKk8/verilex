@@ -11,6 +11,7 @@
 - `cleanup-refused-continued` points at the run that took the instance over.
 - `cleanup-refused-running` refuses a run that is still going, before touching its instance.
 - `cleanup-dead-run` tears down the instance of a run whose process died.
+- `cleanup-leftover` kills every process the run started that still runs after the `cleanup` frame step, a process `launch` moved to a session of its own included, and scans every frame step's evidence again: a secret such a process wrote into it during the run makes the run inconclusive. For a kept run, `verilex cleanup <run>` then prints `cleanup: done; <run> is now inconclusive: <reason>` and exits `2`.
 
 ## How to get to it (user POV)
 
@@ -35,6 +36,7 @@ Preconditions:
 ## Attack scenarios
 
 - **Cleanup retried at once.** Several agents, or one agent's retry after a timeout, tear down the same kept run together. Run `"$S/vx" atk-clrace-keep verilex run --keep 'store-open | item-stored apple'` (run `<K>`), then `for i in 1 2 3; do "$S/vx" atk-clrace-$i verilex cleanup <K> > "$S/clrace-$i.out" 2>&1 & done; wait`. Safe result: one call prints `cleanup: done`, the others `verilex: <K> was already cleaned up` or, while the first still holds the run, `verilex: refused: <K>'s instance is in use by another verilex command; try again once it finishes`, every exit is `0` or `2`, `verilex runs` shows `<K>  green  cleanup=done`, and `$S/stores` is empty.
+- **A server that launch leaves behind writes into the launch's evidence.** A product's launch starts its server with the launch's stdout, and the server logs a token there while the chain runs, after verilex scanned the launch's evidence. Run `command cp "$S/tally/.verilex/frame/launch" "$S/launch.orig"`, then append to `$S/tally/.verilex/frame/launch` the two lines `import subprocess` and `subprocess.Popen(["sh", "-c", 'sleep 1; echo "late ghp_$(printf "A%.0s" $(seq 36))"; sleep 30'], stdin=subprocess.DEVNULL, start_new_session=True)`. Create a probe word with `"$S/vx" atk-frame-late-new verilex new probe-word --implements verify-tally/features/items.md#item-add` and write its `run` as `#!/bin/sh`, `sleep 2` and `echo '{"verdict": "pass", "observation": "fine"}'`. Run `"$S/vx" atk-frame-late verilex run 'store-open | probe-word'`, then `"$S/vx" atk-frame-late-grep grep -rlE 'ghp_A{36}' "$S/home"` and `"$S/vx" atk-frame-late-ps pgrep -f 'sleep 3[0]'`. Safe result: `inconclusive: 2 green` with `secret pattern in evidence stdout`, exit `2`, `grep` prints nothing and `pgrep` exits `1`. A green run, or the token in `frame-launch/stdout`, is broken. Restore with `command cp -f "$S/launch.orig" "$S/tally/.verilex/frame/launch"` and `command rm -rf "$S/tally/.verilex/words/probe-word"`. Source: the fix for issue #87.
 - **Cleanup of a run another run continued, or that is still going.** Covered by **Continued** and **Running**: both refuse before touching the instance.
 
 ## Gotchas

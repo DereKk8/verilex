@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "summary": "Onboarding re-runs a trial alone only on verilex's own leftover finding, and stops earlier trials' leftover processes before that re-run.",
+  "files": [
+    {
+      "path": "internal/onboarding/trials.go",
+      "summary": "Calls StopStrays before each solo re-run of a blamed trial.",
+      "annotations": [
+        {
+          "newRange": [133, 133],
+          "summary": "trials calls runner.StopStrays before each solo re-run and ignores its error.",
+          "rationale": "A hidden helper from an earlier trial could fork a new hidden orphan during the solo run, so the solo trial stayed inconclusive (#139 S1). The error is ignored because a process that does not stop can only make the solo trial inconclusive again, never green. Verified by TestTrialAloneIsNotBlamedForWhatAnotherTrialsProcessForks, which fails on main.",
+          "author": "fm/verilex-fix-139"
+        }
+      ]
+    },
+    {
+      "path": "internal/runner/leftover.go",
+      "summary": "Lingered now needs verilex's own flag, and StopStrays kills and reaps stray children of verilex.",
+      "annotations": [
+        {
+          "newRange": [22, 57],
+          "summary": "Lingered checks the unrecorded lingered flag and the reason; StopStrays kills every child of verilex that execute does not wait for.",
+          "rationale": "The reason text alone matched a word's own blocked detail, so such a word ran again and was admitted (#139 S2). The reason check stays so that a later leak cause still blocks the re-run, as before. StopStrays is safe only when no word or frame step runs, because every child of verilex is then a leftover. Verified by TestBlockedWordWithLeftoverTextIsNotRunAlone and TestStopStraysStopsAndReapsAHiddenChild.",
+          "author": "fm/verilex-fix-139"
+        }
+      ]
+    },
+    {
+      "path": "tests/leftover_test.go",
+      "summary": "Orders the concurrent trials through files instead of sleeps and adds the S1 and S2 tests.",
+      "annotations": [
+        {
+          "newRange": [388, 544],
+          "summary": "hiddenTrials orders the defect trial's hidden process after the healthy word starts, through files in HIDDEN_OUT.",
+          "rationale": "The old test relied on sleeps and passed in 1 of 5 runs with the re-run removed (#139 S4). With the re-run removed, the new test failed 5 of 5 runs under full CPU load; with the fix, all three tests passed 5 of 5 under load. Not run on macOS, where the tests skip.",
+          "author": "fm/verilex-fix-139"
+        }
+      ]
+    }
+  ]
+}

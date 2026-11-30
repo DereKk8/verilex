@@ -19,7 +19,7 @@
 - `onboard-product` makes an onboarded word useful for another product from two counted uses there, without trials.
 - `onboard-new-version` asks again when a claim moves to a new version: an answer or a grouping recorded for the old version never places the new one.
 - `onboard-cross-repo` refuses a claim source in another repository while its feature file has uncommitted changes, and records the repository and commit in the decision.
-- `onboard-alone` runs again on its own, once the other trials end, a trial that a process which did not stop made inconclusive, so on Linux a hidden process one trial leaves behind never decides another trial's verdict.
+- `onboard-alone` runs again on its own, once the other trials end, a trial that verilex made inconclusive because a process did not stop, so on Linux a hidden process one trial leaves behind never decides another trial's verdict. Before the trial runs alone, verilex stops every process the earlier trials left as its children. A word that itself reports `blocked` with that text is not run again.
 
 ## How to get to it (user POV)
 
@@ -67,7 +67,67 @@ Preconditions:
 
 - **Two agents onboard at the same time.** Agents onboard their words as soon as each has two uses, so two onboardings can overlap. On a fresh session, run the default chain twice, then `for w in store-open item-stored item-listed; do "$S/vx" atk-onb-race-$w verilex onboard $w > "$S/onb-$w.out" 2>&1 & done; wait`. Safe result: each call is either onboarded, exit `0`, or refused, exit `2`, with `the grouping changed while <word> was onboarded, by another onboarding or answer; onboard it again`. `"$S/vx" atk-onb-race-check verilex check` reports only the onboarded words, with no drift. Onboarding each refused word again succeeds, and `check` then prints `check: no drift (3 admitted)`. Source: #35.
 - **A planted defect removed from a claim.** A claim owner deletes a planted defect that no longer applies, so the words gated against it were never re-judged. After `admit-all`, run `sed -i '/^  dropped-add: /d' "$S/tally/.verilex/claims/item-added.yaml"`, then `"$S/vx" atk-onb-defect-gone verilex check` and `"$S/vx" atk-onb-defect-gone-plan verilex plan 'store-open | item-stored apple | item-listed apple'`. Safe result: `item-stored` is drift-suspect for the removed defect, and the plan runs it live. Before #34, the word stayed admitted. Restore the claim from the fixture. Source: #34.
-- **Another trial's hidden process.** On Linux, onboarding runs up to four trials at once in one verilex process, and a product's `launch` leaves a hidden process for its instance, as an `ssh-agent` for git over ssh would. On a fresh session, append to `$S/tally/.verilex/frame/launch` the lines `import ctypes, time`, `if os.environ.get("TALLY_DEFECT"):`, `    time.sleep(0.7)`, `if os.fork() == 0:`, `    os.setsid()`, `    ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)`, `    time.sleep(5)` and `    os._exit(0)`: under a planted defect the launch leaves it later, while the healthy trial's word still runs. In `$W/store-open/run`, put `import time` and `time.sleep(1.5)` before its last `result("pass", ...)` line. Run the default chain twice (`atk-onb-hidden-use-1`, `atk-onb-hidden-use-2`), then `"$S/vx" atk-onb-hidden verilex onboard store-open` and `"$S/vx" atk-onb-hidden-trials ls "$S/home/tally/onboarding/store-open/<id>/trials"` with the record id it printed. Safe result: `onboarded store-open: claim store-opened@<V> joins the vocabulary; caught dirty-open`, exit `0`; the trials directory holds `01-healthy-store-open-alone` beside `01-healthy-store-open` when the first attempt was blamed. `inconclusive store-open: trial healthy store-open was inconclusive: store-open: a process the word started did not stop` is broken. Restore `launch` and `store-open/run` from `"$PWD/tests/fixtures/tally/.verilex/"` afterwards. Source: the zero-trust review of #121 (A5, issue #135 S2).
+- **Another trial's hidden process.** On Linux, onboarding runs up to four trials at once in one verilex process, and a product's `launch` leaves a hidden process for its instance, as an `ssh-agent` for git over ssh would. Files in `$S/hidden` order the steps, so the result does not depend on timing. On a fresh session, run `mkdir "$S/hidden"`, then append these lines to `$S/tally/.verilex/frame/launch`: under a planted defect, the launch waits until the healthy trial's word runs, then leaves the hidden process. With `HIDDEN_FORKS` set, that process forks a new hidden orphan once the healthy trial's word runs alone.
+
+  ```python
+  import ctypes, sys, time
+  out = Path(os.environ["HIDDEN_OUT"])
+  def wait_for(name):
+      for _ in range(500):
+          if (out / name).exists():
+              return
+          time.sleep(0.02)
+      sys.exit("launch: no " + name)
+  def hide(name):
+      os.setsid()
+      ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
+      (out / (name + ".tmp")).write_text(str(os.getpid()))
+      (out / (name + ".tmp")).rename(out / name)
+  if os.environ.get("TALLY_DEFECT"):
+      wait_for("word")
+      if os.fork() == 0:
+          hide("hidden")
+          if os.environ.get("HIDDEN_FORKS"):
+              for _ in range(1500):
+                  if (out / "alone").exists():
+                      if os.fork() == 0:
+                          if os.fork() == 0:
+                              hide("forked")
+                              time.sleep(30)
+                          os._exit(0)
+                      break
+                  time.sleep(0.02)
+          time.sleep(30)
+          os._exit(0)
+  ```
+
+  In `$W/store-open/run`, put these lines before its last `result("pass", ...)` line: the healthy trial's word waits until the hidden process exists, and with `HIDDEN_FORKS` set its solo re-run waits until the hidden process ended or forked.
+
+  ```python
+  import os, time
+  out = Path(os.environ["HIDDEN_OUT"])
+  trial = Path(os.environ["VERILEX_EVIDENCE"]).parts
+  if "01-healthy-store-open" in trial:
+      (out / "word").touch()
+      for _ in range(500):
+          if (out / "hidden").exists():
+              break
+          time.sleep(0.02)
+  elif "01-healthy-store-open-alone" in trial and os.environ.get("HIDDEN_FORKS"):
+      (out / "alone").touch()
+      hidden = int((out / "hidden").read_text())
+      for _ in range(500):
+          try:
+              if (out / "forked").exists() or open(f"/proc/{hidden}/stat").read().rsplit(")", 1)[1].split()[0] == "Z":
+                  break
+          except FileNotFoundError:
+              break
+          time.sleep(0.02)
+  ```
+
+  Run the default chain twice with `HIDDEN_OUT="$S/hidden"` (`atk-onb-hidden-use-1`, `atk-onb-hidden-use-2`), then `HIDDEN_OUT="$S/hidden" "$S/vx" atk-onb-hidden verilex onboard store-open`, `"$S/vx" atk-onb-hidden-trials ls "$S/home/tally/onboarding/store-open/<id>/trials"` with the record id it printed, and `"$S/vx" atk-onb-hidden-first cat "$S/home/tally/onboarding/store-open/<id>/trials/01-healthy-store-open/run.json"`. Safe result: `onboarded store-open: claim store-opened@<V> joins the vocabulary; caught dirty-open`, exit `0`; the trials directory holds `01-healthy-store-open-alone` beside `01-healthy-store-open`, and the first record's `store-open` is `inconclusive` with `a process the word started did not stop`. `inconclusive store-open: trial healthy store-open was inconclusive: store-open: a process the word started did not stop` is broken. Kill the pids in `$S/hidden/hidden` and `$S/hidden/forked`, run `command rm -rf "$S/hidden"`, and restore `launch` and `store-open/run` from `"$PWD/tests/fixtures/tally/.verilex/"`. Source: the zero-trust review of #121 (A5, issue #135 S2) and of #138 (A5, issue #139 S4).
+- **Another trial's hidden process forks while the trial runs alone.** Repeat **Another trial's hidden process** on a fresh session with `HIDDEN_FORKS=1` beside every `HIDDEN_OUT="$S/hidden"`, under the labels `atk-onb-forks-use-1`, `atk-onb-forks-use-2`, `atk-onb-forks` and `atk-onb-forks-trials`. Then run `"$S/vx" atk-onb-forks-ls ls "$S/hidden"`. Safe result: the same onboarded line, exit `0`, and the trials directory holds `01-healthy-store-open-alone`; `$S/hidden` holds no `forked`, because verilex stopped the hidden process before the trial ran alone. `inconclusive store-open: trial healthy store-open was inconclusive: store-open: a process the word started did not stop` is broken. Clean up as there. Source: the zero-trust review of #138 (A4, issue #139 S1).
+- **A word reports blocked with verilex's leftover text.** A word's own report must never pass for verilex's finding. On a fresh session, put these lines before the last `result("pass", ...)` line of `$W/store-open/run`: `import os` and `if "01-healthy-store-open" in Path(os.environ["VERILEX_EVIDENCE"]).parts: result("blocked", detail="a process the word started did not stop")`, the second on two lines. Run the default chain twice (`atk-onb-blocked-use-1`, `atk-onb-blocked-use-2`), then `"$S/vx" atk-onb-blocked verilex onboard store-open` and `"$S/vx" atk-onb-blocked-trials ls "$S/home/tally/onboarding/store-open/<id>/trials"`. Safe result: `inconclusive store-open: trial healthy store-open was inconclusive: store-open: a process the word started did not stop`, exit `2`, and the trials directory holds no `01-healthy-store-open-alone`. An onboarded line is broken: the word's own blocked report was run again and admitted. Restore `store-open/run` from `"$PWD/tests/fixtures/tally/.verilex/"` afterwards. Source: the zero-trust review of #138 (A3, issue #139 S2).
 - **Words onboarded on different inputs.** See [plan.md](plan.md) **Two words of one chain onboarded on different inputs**. Source: the review of #36 (S1).
 
 ## Gotchas

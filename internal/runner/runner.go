@@ -172,7 +172,7 @@ func (r *Run) Execute(p Plan, opts Options) (Record, error) {
 	if opts.Keep {
 		// Tearing a kept instance down can still turn the run inconclusive, so what it proves
 		// waits in the record until `verilex cleanup` ends the run (see Cleanup).
-		r.record.Unrecorded, proven = proven, nil
+		r.record.Unrecorded, r.record.Ledger, proven = proven, LedgerDir(r.project), nil
 	}
 	if saveErr := r.save(); saveErr != nil {
 		return r.record, saveErr
@@ -507,7 +507,12 @@ func Cleanup(project dictionary.Project, record *Record, dir string) error {
 	}
 	if record.Verdict != nil && *record.Verdict != verdict.Inconclusive {
 		// As at the end of a run, a ledger that misses a result only costs a later re-run.
-		_ = ledger.At(LedgerDir(project)).Record(proven)
+		// A record kept before runs named their ledger falls back to cleanup's own.
+		dir := record.Ledger
+		if dir == "" {
+			dir = LedgerDir(project)
+		}
+		_ = ledger.At(dir).Record(proven)
 	}
 	return nil
 }

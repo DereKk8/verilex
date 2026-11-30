@@ -346,6 +346,29 @@ func TestKeptRunProvesNothingUntilCleanupEndsItGreen(t *testing.T) {
 	equal(t, plan(t, root, chain).stdout, "plan: skip 3, run 0\n"+skips(kept.Run, "store-open", "item-stored apple", "item-listed apple"))
 }
 
+// Rule: a kept run's passes go to the ledger the run itself used, whatever VERILEX_LEDGER
+// `verilex cleanup` runs with.
+func TestKeptRunPassesGoToTheLedgerTheRunUsed(t *testing.T) {
+	for _, keptShared := range []bool{true, false} {
+		t.Run(map[bool]string{true: "kept-shared", false: "kept-home"}[keptShared], func(t *testing.T) {
+			root := curated(t)
+			shared := filepath.Join(t.TempDir(), "ledger")
+			withShared := map[string]string{"VERILEX_LEDGER": shared}
+			keptEnv, cleanupEnv := withShared, map[string]string(nil)
+			used, other := filepath.Join(shared, "tally"), ledgerDir(root)
+			if !keptShared {
+				keptEnv, cleanupEnv = nil, withShared
+				used, other = other, used
+			}
+			kept := green(t, root, keptEnv, chain, "--keep")
+			equal(t, verilex(t, root, cleanupEnv, "cleanup", kept.Run).stdout, "cleanup: done\n")
+			equal(t, len(passes(t, used)), 3)
+			equal(t, len(passes(t, other)), 0)
+			equal(t, verilex(t, root, keptEnv, "plan", chain).stdout, "plan: skip 3, run 0\n"+skips(kept.Run, "store-open", "item-stored apple", "item-listed apple"))
+		})
+	}
+}
+
 // Rule: a kept run's passes carry the time the run proved them, not the time of its cleanup, so a
 // kept run cleaned up late never stretches a result past 7 days.
 func TestKeptRunPassesKeepTheRunsTime(t *testing.T) {

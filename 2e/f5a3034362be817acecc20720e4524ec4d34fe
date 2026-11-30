@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "summary": "Makes the verilex state home absolute so a kept run cleans up from any directory, and names cleanup's legacy ledger fallback in the docs.",
+  "files": [
+    {
+      "path": "internal/runner/record.go",
+      "summary": "Owns where verilex keeps state; StateHome now returns an absolute path.",
+      "annotations": [
+        {
+          "newRange": [163, 177],
+          "summary": "StateHome resolves VERILEX_HOME or the default home with filepath.Abs before it returns.",
+          "rationale": "Run records copy paths built from StateHome, so a relative VERILEX_HOME made them relative to the product directory. Cleanup from another directory then refused with an lstat error and created stray directories (issue #128). If filepath.Abs fails, the given path is kept, as LedgerDir did before. Verified by TestRelativeStateHomeCleansUpFromAnotherDirectory, which fails on main.",
+          "author": "fm/verilex-fix-127-128"
+        },
+        {
+          "newRange": [190, 190],
+          "summary": "LedgerDir drops its own absolute-path step because StateHome now returns an absolute path.",
+          "rationale": "The step is redundant, so one owner keeps the rule. VERILEX_LEDGER keeps its own Abs step because it does not go through StateHome.",
+          "author": "fm/verilex-fix-127-128"
+        }
+      ]
+    },
+    {
+      "path": "tests/run_test.go",
+      "summary": "Adds the regression test for issue #128.",
+      "annotations": [
+        {
+          "newRange": [360, 407],
+          "summary": "The test keeps a run under VERILEX_HOME=../home, then cleans it up from elsewhere/deep with the absolute home and --project.",
+          "rationale": "Cleanup runs with the absolute home because a relative ../home from elsewhere/deep names another directory, so the run is correctly not found there. On main the test fails with the lstat refusal; on this branch it passes. scripts/ci passed locally.",
+          "author": "fm/verilex-fix-127-128"
+        }
+      ]
+    },
+    {
+      "path": ".cursor/skills/verify-verilex/features/cleanup.md",
+      "summary": "Adds the issue #128 attack scenario and the #127 wording to the verify-verilex cleanup feature.",
+      "annotations": [
+        {
+          "newRange": [44, 44],
+          "summary": "The relative-home attack scenario drives keep with env VERILEX_HOME=../home and cleanup from $S/elsewhere/deep.",
+          "rationale": "vx replaces VERILEX_HOME, so env sets the relative value inside the command; ../home from $S/tally is the session home. Run on pinned main and branch builds: main broke as #128 says, the branch held.",
+          "author": "fm/verilex-fix-127-128"
+        }
+      ]
+    }
+  ]
+}

@@ -132,12 +132,15 @@ type Record struct {
 	// Unrecorded holds, by slot, the passes a kept run proved until `verilex cleanup` ends it:
 	// they enter the ledger then, and only when the run is not inconclusive.
 	Unrecorded map[string]ledger.Entry `json:"unrecorded,omitempty"`
-	Frame      []Frame                 `json:"frame"`
-	Words      []WordRecord            `json:"words"`
-	Verdict    *verdict.Verdict        `json:"verdict"`
-	Reason     *string                 `json:"reason"`
-	Skipped    bool                    `json:"skipped,omitempty"`
-	Rerun      string                  `json:"rerun,omitempty"`
+	// Ledger is the ledger directory a kept run used, so `verilex cleanup` records Unrecorded
+	// there whatever VERILEX_LEDGER cleanup itself runs with.
+	Ledger  string           `json:"ledger,omitempty"`
+	Frame   []Frame          `json:"frame"`
+	Words   []WordRecord     `json:"words"`
+	Verdict *verdict.Verdict `json:"verdict"`
+	Reason  *string          `json:"reason"`
+	Skipped bool             `json:"skipped,omitempty"`
+	Rerun   string           `json:"rerun,omitempty"`
 	// Format, Requested and Touched are set on a claim-plan run, and on a chain run given a diff,
 	// so a launcher can see what was asked, and who wrote the chain, without trusting the agent.
 	// Format is verilex-claim-run-1.
@@ -178,7 +181,11 @@ func LedgerDir(project dictionary.Project) string {
 		}
 		return filepath.Join(shared, project.Name)
 	}
-	return filepath.Join(StateHome(), project.Name, "ledger")
+	dir := filepath.Join(StateHome(), project.Name, "ledger")
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	return dir
 }
 
 func Save(dir string, record *Record) error {

@@ -57,7 +57,7 @@ Each `vx` call writes `${TMPDIR:-/tmp}/verify-verilex-evidence/<session id>/NNN-
 
 Proof standards:
 
-- Drive the real user path: the `verilex` CLI in a product checkout. Never call Go packages or edit `$S/home` by hand to reach a state.
+- Drive the real user path: the `verilex` CLI in a product checkout. Never call Go packages or edit `$S/home` by hand to reach a state. The one exception is the record edit in cleanup.md's "A kept run whose record names no ledger" scenario.
 - Every proof is the action plus a second observation from another `vx` call: `verilex runs`, `verilex words`, `verilex plan`, a file under `$S/home` or `$S/tally`, or `ls "$TALLY_STORES"`. A verdict line alone is not proof.
 - Check side effects alongside the printed line: run records, ledger skips, onboarding records, `grouping.yaml`, packets, `admission.json`, gap notes, stores created and removed.
 - A refusal is proved by its stderr, exit `2`, and an unchanged second view (no new run in `verilex runs`, an unchanged store).

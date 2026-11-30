@@ -121,3 +121,28 @@ while not os.path.exists(sys.argv[2]):
 		t.Errorf("second word: %v", err)
 	}
 }
+
+// Once no word or frame step runs, StopStrays stops a hidden process a frame step left as a child
+// of verilex, and reaps it, so it neither runs on nor stays a zombie.
+func TestStopStraysStopsAndReapsAHiddenChild(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every process's environment")
+	}
+	if err := adopt(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	pidFile, release := filepath.Join(dir, "pid"), filepath.Join(dir, "release")
+	t.Cleanup(func() { os.WriteFile(release, nil, 0600) })
+	frame := filepath.Join(dir, "frame")
+	if _, err := execute([]string{"/bin/sh", "-c", hiddenScript, "sh", pidFile, release}, frame, append(os.Environ(), "VERILEX_EVIDENCE="+frame), 10, "", false); err != nil {
+		t.Fatal(err)
+	}
+	pid := hiddenChild(t, pidFile)
+	if err := StopStrays(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat("/proc/" + strconv.Itoa(pid)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("process %d still exists after StopStrays: %v", pid, err)
+	}
+}

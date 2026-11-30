@@ -81,3 +81,6 @@ func carries(args []byte, marker string) bool {
 	}
 	return bytes.Contains(slices.Concat([]byte{0}, rest, []byte{0}), []byte("\x00"+marker+"\x00"))
 }
+
+// strays lists nothing: macOS has no child subreaper, so verilex adopts no process (see adopt).
+func strays() (procs, error) { return procs{}, nil }

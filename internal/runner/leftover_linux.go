@@ -25,12 +25,7 @@ import (
 // clock ticks since boot; a born of 0 lists none. A hidden process may carry marker, so it is
 // neither stopped nor taken to be another's.
 func leftovers(leader int, born uint64, marker string) (procs, error) {
-	dir, err := os.Open("/proc")
-	if err != nil {
-		return procs{}, err
-	}
-	names, err := dir.Readdirnames(-1)
-	dir.Close()
+	names, err := procNames()
 	if err != nil {
 		return procs{}, err
 	}
@@ -128,6 +123,49 @@ func (s scanner) hides(fields [][]byte, parent int) bool {
 	}
 	start, err := strconv.ParseUint(string(fields[19]), 10, 64)
 	return err == nil && start >= s.born
+}
+
+// strays lists the children of verilex that execute does not wait for (see waited): kill holds
+// those that can still run, and ours all of them, the zombies too, for verilex to reap.
+func strays() (procs, error) {
+	names, err := procNames()
+	if err != nil {
+		return procs{}, err
+	}
+	self := strconv.Itoa(os.Getpid())
+	buf := make([]byte, 4<<10)
+	var found procs
+	waited.Lock()
+	defer waited.Unlock()
+	for _, name := range names {
+		pid, err := strconv.Atoi(name)
+		if err != nil || waited.pids[pid] {
+			continue
+		}
+		stat, err := readProc(&buf, "/proc/"+name+"/stat", 0)
+		if err != nil {
+			continue
+		}
+		fields := bytes.Fields(stat[bytes.LastIndexByte(stat, ')')+1:])
+		if len(fields) < 2 || string(fields[1]) != self {
+			continue
+		}
+		found.ours = append(found.ours, pid)
+		if fields[0][0] != 'Z' && fields[0][0] != 'X' {
+			found.kill = append(found.kill, pid)
+		}
+	}
+	return found, nil
+}
+
+// procNames lists the entries of /proc.
+func procNames() ([]string, error) {
+	dir, err := os.Open("/proc")
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	return dir.Readdirnames(-1)
 }
 
 // subreaper makes verilex a child subreaper once, so every process a word leaves behind becomes

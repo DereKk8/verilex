@@ -194,19 +194,12 @@ if os.fork() == 0:
     os._exit(0)
 time.sleep(30)
 `, out)
-	if err := leader.Start(); err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() {
 		if pid, err := strconv.Atoi(readOptional(filepath.Join(out, "child"))); err == nil {
 			syscall.Kill(pid, syscall.SIGKILL)
 		}
-		leader.Process.Kill()
-		leader.Wait()
 	})
-	for !fileExists(filepath.Join(out, "ready")) {
-		time.Sleep(20 * time.Millisecond)
-	}
+	startHelper(t, leader, filepath.Join(out, "ready"))
 	root := product(t)
 	addWord(t, root, "store-watched", `touch "$OUT/fork"
 while [ ! -f "$OUT/child" ]; do sleep 0.02; done
@@ -220,6 +213,43 @@ echo '{"verdict": "pass", "observation": "fine"}'
 	}
 	if !alive(pid) {
 		t.Errorf("verilex stopped process %d, which is not the word's", pid)
+	}
+}
+
+// startHelper starts a helper process and waits until it creates ready. A helper that ends first,
+// or does not get ready within 10 s, fails the test with its stderr instead of hanging it. The
+// helper is killed when the test ends.
+func startHelper(t *testing.T, helper *exec.Cmd, ready string) {
+	t.Helper()
+	// A file, not a pipe, so that Wait does not wait for the helper's children to close it.
+	stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stderr.Close()
+	helper.Stderr = stderr
+	if err := helper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- helper.Wait() }()
+	t.Cleanup(func() {
+		helper.Process.Kill()
+		<-exited
+	})
+	deadline := time.After(10 * time.Second)
+	for !fileExists(ready) {
+		select {
+		case err := <-exited:
+			exited <- err
+			t.Fatalf("helper ended before it was ready: %v\n%s", err, readOptional(stderr.Name()))
+		case <-deadline:
+			helper.Process.Kill()
+			err := <-exited
+			exited <- err
+			t.Fatalf("helper not ready after 10 s\n%s", readOptional(stderr.Name()))
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 }
 
@@ -351,4 +381,49 @@ func keptRun(t *testing.T, done output) string {
 		t.Fatalf("no kept run: %+v", done)
 	}
 	return strings.TrimSuffix(strings.TrimSpace(id), "`")
+}
+
+// Onboarding runs its trials at once in one verilex process. When one trial's launch leaves a
+// hidden process behind while another trial's word runs, that process becomes a child of verilex
+// that started while the word ran, yet it is not the word's: the word is onboarded.
+func TestConcurrentTrialIsNotBlamedForAnotherTrialsHiddenProcess(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux hides a process that is not dumpable")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every process's environment")
+	}
+	root := product(t)
+	out := t.TempDir()
+	// launch leaves a hidden process that ends on its own, the way ssh-agent serves an instance;
+	// under the planted defect it does so later, while the healthy trial's word still runs.
+	launch := filepath.Join(root, ".verilex", "frame", "launch")
+	write(t, launch, read(t, launch)+`import ctypes, time
+if os.environ.get("TALLY_DEFECT"):
+    time.sleep(0.7)
+if os.fork() == 0:
+    os.setsid()
+    ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
+    open(os.path.join(os.environ["HIDDEN_OUT"], str(os.getpid())), "w").close()
+    time.sleep(5)
+    os._exit(0)
+`, 0755)
+	t.Cleanup(func() {
+		names, _ := os.ReadDir(out)
+		for _, name := range names {
+			if pid, err := strconv.Atoi(name.Name()); err == nil {
+				syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+	word := filepath.Join(root, ".verilex", "words", "store-open", "run")
+	write(t, word, strings.Replace(read(t, word), `result("pass"`, "import time\ntime.sleep(1.5)\nresult(\"pass\"", 1), 0755)
+	env := map[string]string{"HIDDEN_OUT": out}
+	for range 2 {
+		equal(t, verilex(t, root, env, "run", chain).code, 0)
+	}
+	done := verilex(t, root, env, "onboard", "store-open")
+	if done.code != 0 || !strings.HasPrefix(done.stdout, "onboarded store-open") {
+		t.Fatalf("onboard: %d\n%s%s", done.code, done.stdout, done.stderr)
+	}
 }

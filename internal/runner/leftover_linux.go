@@ -16,7 +16,8 @@ import (
 // leftovers lists the processes that can still run and are in the leader's session or process
 // group (when leader is not 0) or carry marker in their environment. It reads /proc, a few readers
 // at once because the kernel builds each file on demand; a process that ends while it is read is
-// skipped, and so is one of another user.
+// skipped, and so is one whose environment verilex may not read and that does not hide (see
+// hides).
 //
 // It also lists the hidden processes (see hides): children of verilex that show their environment
 // to no other process, because they are not dumpable (they called prctl(PR_SET_DUMPABLE, 0) or
@@ -96,9 +97,9 @@ func (s scanner) list(names []string) procs {
 		}
 		if !kill {
 			// The environment's entries each end in NUL; a NUL around it lets the first and the
-			// last one match too. Only this user's processes show their environment: another
-			// user's cannot be the word's unless it also left the word's session, and then
-			// verilex could not stop it anyway.
+			// last one match too. A process whose environment verilex may read and that carries
+			// marker is the word's, whoever owns it; one verilex may not signal, such as a setuid
+			// program, keeps running until stopLeftovers gives up.
 			env, err := readProc(&buf, "/proc/"+name+"/environ", 1)
 			kill = err == nil && bytes.Contains(append(env, 0), s.entry)
 			if err == syscall.EACCES && s.hides(fields, parent) {

@@ -67,7 +67,7 @@
       "summary": "Matches the marker only in the environment part of kern.procargs2.",
       "annotations": [
         {
-          "newRange": [64, 79],
+          "newRange": [67, 82],
           "summary": "carries skips the executable path, padding and argc arguments before it searches the environment.",
           "rationale": "TestLeftoversIgnoresObserverArg failed on test-macos with the observer listed. After this change, test-macos passed on 6209b88.",
           "author": "fm/verilex-fix-120"

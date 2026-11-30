@@ -1,0 +1,56 @@
+package runner
+
+import (
+	"bytes"
+	"os/exec"
+	"slices"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// A process of this user that names the marker as an argument, as `pgrep -f VERILEX_RUN=<id>`
+// does while it watches a run, does not carry the marker in its environment, so it is not the
+// run's and is never stopped. A process that carries the marker in its environment is.
+func TestLeftoversIgnoresObserverArg(t *testing.T) {
+	marker := "VERILEX_RUN=observed-" + time.Now().Format("150405.000000000")
+	// The loop keeps the shell itself running, with the marker as its $0.
+	observer := startShell(t, []string{"PATH=/usr/bin:/bin"}, "while :; do sleep 1; done", marker)
+	carrier := startShell(t, []string{"PATH=/usr/bin:/bin", marker}, "while :; do sleep 1; done", "carrier")
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		args, err := unix.SysctlRaw("kern.procargs2", observer)
+		if err == nil && bytes.Contains(args, []byte(marker)) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the observer's arguments never named %s: %q, %v", marker, args, err)
+		}
+	}
+	found, err := leftovers(0, 0, marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pids, hidden := found.kill, found.hidden
+	if slices.Contains(pids, observer) || len(hidden) != 0 {
+		t.Errorf("leftovers listed %v and hidden %v, with the observer %d that only names %s", pids, hidden, observer, marker)
+	}
+	if !slices.Contains(pids, carrier) {
+		t.Errorf("leftovers listed %v without the process %d that carries %s", pids, carrier, marker)
+	}
+}
+
+// startShell runs a shell script with the environment env and $0 set to name, and returns its pid.
+func startShell(t *testing.T, env []string, script, name string) int {
+	t.Helper()
+	cmd := exec.Command("/bin/sh", "-c", script, name)
+	cmd.Env = env
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	})
+	return cmd.Process.Pid
+}

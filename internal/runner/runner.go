@@ -528,7 +528,7 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 	// each of them carries the run's VERILEX_RUN. A process launch left behind may have written
 	// into a frame step's evidence after verilex scanned it, so each is scanned again once none
 	// runs.
-	lingering := stopLeftovers(0, "VERILEX_RUN="+record.owner())
+	lingering := stopLeftovers(0, 0, "VERILEX_RUN="+record.owner())
 	if lingering != nil && !errors.Is(lingering, errLeftover) {
 		return lingering
 	}
@@ -587,34 +587,44 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 
 // rescanFrames scans again the evidence of every frame step that ran on the record's instance:
 // the record's own and those of the kept runs it continues, back to the launch. It returns the
-// cause of the first secret or unreadable entry found, and records it on that frame step.
+// cause of the first secret or unreadable entry found, and records it on that frame step: in the
+// record, or saved in the kept run's own record.
 func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp) (string, error) {
 	first := ""
-	check := func(frames []Frame) error {
+	check := func(frames []Frame) (bool, error) {
+		changed := false
 		for i := range frames {
 			found, err := scan(frames[i].Evidence, patterns)
 			if err != nil {
-				return err
+				return false, err
 			}
 			if cause := found.Cause(); cause != "" {
+				changed = changed || found != frames[i].Scan
 				frames[i].Scan = found
 				if first == "" {
 					first = cause
 				}
 			}
 		}
-		return nil
+		return changed, nil
 	}
-	if err := check(record.Frame); err != nil {
+	if _, err := check(record.Frame); err != nil {
 		return "", err
 	}
 	for previous := record.Continues; previous != ""; {
-		earlier, err := ReadRecord(filepath.Join(filepath.Dir(dir), previous, "run.json"))
+		earlierDir := filepath.Join(filepath.Dir(dir), previous)
+		earlier, err := ReadRecord(filepath.Join(earlierDir, "run.json"))
 		if err != nil {
 			return "", err
 		}
-		if err = check(earlier.Frame); err != nil {
+		changed, err := check(earlier.Frame)
+		if err != nil {
 			return "", err
+		}
+		if changed {
+			if err = Save(earlierDir, &earlier); err != nil {
+				return "", err
+			}
 		}
 		previous = earlier.Continues
 	}

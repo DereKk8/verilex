@@ -3,6 +3,7 @@ package runner
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -524,6 +525,17 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 	if err != nil {
 		return err
 	}
+	if earlier {
+		// An earlier attempt's teardown may have printed a secret that attempt never scanned;
+		// this teardown rewrites the evidence, so hold the leak first.
+		p, err := patterns(project)
+		if err != nil {
+			return err
+		}
+		if _, err := scan(evidence, p, holdLeak(record, dir, record.Run, "cleanup")); err != nil {
+			return err
+		}
+	}
 	code, err := execute([]string{project.Frame("cleanup")}, evidence, environment(project, record, evidence, env), frameTimeout, "", false)
 	if err != nil {
 		return err
@@ -598,15 +610,16 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 }
 
 // rescanFrames scans again the evidence of every frame step that ran on the record's instance:
-// the record's own and those of the kept runs it continues, back to the launch. It returns the
-// cause of the first secret or unreadable entry found, and records it on that frame step: in the
-// record, or saved in the kept run's own record. A leak an interrupted cleanup held is restored to
+// the record's own and those of the kept runs it continues, back to the launch. It records each
+// cause on its frame step: in the record, or saved in the kept run's own record. It returns the
+// first cause this scan found, or, when it found none, the first one an earlier cleanup found. A leak an interrupted cleanup held is restored to
 // its frame step, because that cleanup may have redacted the secret before it saved the frame's
 // record. A cause a cleanup by an older verilex saved on a kept run's frame step counts as found
 // too, for the same reason, and is held before the next frame step is scanned. A run fails every
 // frame step it finds a cause on, so a cause on a passing frame step is always a cleanup's. On a
 // failed frame step it may be one the kept run found while it ran and reported, so it counts only
-// when a cleanup ran on a run after that kept run without knowing it (see startCleanup).
+// when a cleanup ran on a run after that kept run without knowing it, or the frame step's evidence
+// changed since (see startCleanup).
 func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp, earlier bool) (string, error) {
 	type frameKey struct{ run, step string }
 	held := map[frameKey]Scan{}
@@ -621,9 +634,15 @@ func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp, earlie
 	// cleaned lists, for each run from this one back that a cleanup ran on, the causes on failed
 	// frame steps that were there before it; nil when any cause may be that cleanup's.
 	cleaned := [][]HeldLeak{}
-	unknown := func(run, step string, s Scan) bool {
+	unknown := func(run, step string, s Scan, evidence string) bool {
+		if len(cleaned) == 0 {
+			return false
+		}
+		digest := evidenceDigest(evidence)
 		for _, known := range cleaned {
-			if !slices.Contains(known, HeldLeak{run, step, s}) {
+			if !slices.ContainsFunc(known, func(h HeldLeak) bool {
+				return h.Run == run && h.Step == step && h.Scan == s && h.Digest != "" && h.Digest == digest
+			}) {
 				return true
 			}
 		}
@@ -634,20 +653,35 @@ func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp, earlie
 		cleaned = append(cleaned, record.Known)
 	}
 
-	first := ""
+	first, fresh := "", ""
 	check := func(run string, frames []Frame, kept bool) (bool, error) {
 		changed := false
 		for i := range frames {
+			stored := frames[i].Scan
+			passed := frames[i].Exit != nil && *frames[i].Exit == 0
+			// A cause an earlier cleanup saved on a kept frame step, newest first, then the leak an
+			// interrupted cleanup held. It is held before the scan, which can fail.
+			var earlierCause Scan
+			if kept && stored.Cause() != "" && (passed || unknown(run, frames[i].Step, stored, frames[i].Evidence)) {
+				earlierCause = stored
+			} else if h, ok := held[frameKey{run, frames[i].Step}]; ok {
+				earlierCause = h
+			}
+			if earlierCause.Cause() != "" {
+				if err := holdCause(record, dir, run, frames[i].Step, earlierCause); err != nil {
+					return false, err
+				}
+			}
 			found, err := scan(frames[i].Evidence, patterns, holdLeak(record, dir, run, frames[i].Step))
 			if err != nil {
 				return false, err
 			}
-			stored := frames[i].Scan
-			passed := frames[i].Exit != nil && *frames[i].Exit == 0
-			if h, ok := held[frameKey{run, frames[i].Step}]; found.Cause() == "" && ok {
-				found = h
-			} else if found.Cause() == "" && kept && stored.Cause() != "" && (passed || unknown(run, frames[i].Step, stored)) {
-				found = stored
+			if found.Cause() != "" {
+				if fresh == "" {
+					fresh = found.Cause()
+				}
+			} else {
+				found = earlierCause
 			}
 			if found.Cause() == "" {
 				continue
@@ -697,14 +731,18 @@ func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp, earlie
 		}
 		previous = earlier.Continues
 	}
+	if fresh != "" {
+		return fresh, nil
+	}
 	return first, nil
 }
 
 // startCleanup reports whether a cleanup ran on the record before this one. When none did, it
 // saves on the record, before cleanup creates its frame-cleanup directory, the causes the kept runs
-// it continues hold on failed frame steps: those the kept runs found while they ran. A retry of
-// this cleanup then counts only another cause there as late, such as one an older verilex's
-// cleanup saved after it redacted the secret.
+// it continues hold on failed frame steps (those the kept runs found while they ran), each with a
+// digest of the step's evidence. A retry of this cleanup then counts as late another cause there,
+// or the same cause in evidence that changed, such as a secret an older verilex's cleanup redacted.
+// A kept record it cannot read fails the cleanup before teardown, so no attempt runs without it.
 func startCleanup(record *Record, dir, evidence string) (bool, error) {
 	if pathPresent(evidence) {
 		return true, nil
@@ -713,11 +751,11 @@ func startCleanup(record *Record, dir, evidence string) (bool, error) {
 	for previous := record.Continues; previous != ""; {
 		earlier, err := ReadRecord(filepath.Join(filepath.Dir(dir), previous, "run.json"))
 		if err != nil {
-			break
+			return false, err
 		}
 		for _, f := range earlier.Frame {
 			if f.Cause() != "" && (f.Exit == nil || *f.Exit != 0) {
-				known = append(known, HeldLeak{earlier.Run, f.Step, f.Scan})
+				known = append(known, HeldLeak{Run: earlier.Run, Step: f.Step, Scan: f.Scan, Digest: evidenceDigest(f.Evidence)})
 			}
 		}
 		previous = earlier.Continues
@@ -761,7 +799,7 @@ func holdCause(record *Record, dir, run, step string, found Scan) error {
 		if idx < 0 {
 			record.Held = append(record.Held, HeldLeak{Run: run, Step: step, Scan: found})
 			changed = true
-		} else if record.Held[idx].Cause() == "" {
+		} else if record.Held[idx].Scan != found {
 			record.Held[idx].Scan = found
 			changed = true
 		}
@@ -822,4 +860,37 @@ func exitText(code *int) string {
 		return "None"
 	}
 	return fmt.Sprint(*code)
+}
+
+// evidenceDigest is a digest of the names, link targets and contents in a frame step's evidence,
+// or "" when it cannot be read whole.
+func evidenceDigest(dir string) string {
+	h := sha256.New()
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, path)
+		fmt.Fprintf(h, "%q %v\n", rel, entry.Type())
+		switch {
+		case entry.Type()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(h, "%q\n", target)
+		case entry.Type().IsRegular():
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(h, "%d\n", len(data))
+			h.Write(data)
+		}
+		return nil
+	})
+	if err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }

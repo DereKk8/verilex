@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "summary": "Normalize file permission digests to Git's owner-execute rule while keeping group/other execute bits without owner execute, preserve exact legacy full-mode admissions, and resolve relative --changed paths from the project root.",
+  "files": [
+    {
+      "path": "internal/fingerprint/fingerprint.go",
+      "summary": "Normalize recorded permissions to Git modes with S7 execute preservation and provide an exact full-mode legacy binding digest helper.",
+      "annotations": [
+        {
+          "newRange": [60, 69],
+          "summary": "Part.LegacyDigest recomputes the pre-normalization full-mode binding digest for exact-match upgrade checks.",
+          "rationale": "Commit 70424d426ec0 wrote full permission bits into frame and shared binding digests, so group-writable checkouts would drift after upgrade if only RecordedPerm were accepted. Verified by TestLegacyGroupWritableAdmissionSurvivesUpgrade and scripts/ci; setuid, setgid, and sticky bits remain out of scope.",
+          "author": "pilot/55-checkout-paths-v2"
+        },
+        {
+          "newRange": [167, 183],
+          "summary": "RecordedPerm maps directories to 0755, owner-executable files to 0755, and other files to 0644 | perm&0011.",
+          "rationale": "Preserving group and other execute bits when owner execute is absent prevents a root or non-owner false green after chmod 0654 to 0644 (S7), while every umask mode still maps to 0755 or 0644. Verified by TestUntrackedPermissionBitsKeepDigestsAndSkip, TestGroupExecuteGreenNotReusedAfterChmod0644, and verify-verilex under unshare --map-root-user; non-owner second-user variant is unverified locally.",
+          "author": "pilot/55-checkout-paths-v2"
+        }
+      ]
+    },
+    {
+      "path": "internal/lifecycle/lifecycle.go",
+      "summary": "Accept exact legacy full-mode word and binding digests while rejecting content-only digests and any real byte or mode change.",
+      "annotations": [
+        {
+          "newRange": [270, 276],
+          "summary": "Status.bindingDrift falls back to Part.LegacyDigest only when the normalized binding digest does not match.",
+          "rationale": "Because an exact full-mode digest match proves every byte and mode bit equals the judged state, upgraded group-writable checkouts stay admitted without false greens while any byte or mode edit drifts. Verified by TestLegacyGroupWritableAdmissionSurvivesUpgrade and verify-verilex; canonicalizing a legacy group-writable checkout still drifts until re-onboarded.",
+          "author": "pilot/55-checkout-paths-v2"
+        },
+        {
+          "newRange": [352, 363],
+          "summary": "wordMatches accepts either the normalized WordDigest or an exact legacy full-mode digest for Curated and filesDrift.",
+          "rationale": "Both Curated and filesDrift must agree on legacy admissions so index active claims and check drift stay consistent after upgrade, while contents-only records stay drift-suspect. Verified by TestLegacyGroupWritableAdmissionSurvivesUpgrade and TestRecordWithoutPermissionDigestIsDriftSuspect; unverified on Windows permissions.",
+          "author": "pilot/55-checkout-paths-v2"
+        }
+      ]
+    },
+    {
+      "path": "internal/index/changed.go",
+      "summary": "Resolve relative --changed paths against the project root instead of the caller working directory.",
+      "annotations": [
+        {
+          "newRange": [120, 125],
+          "summary": "resolve joins relative change paths onto the project root while leaving absolute paths unchanged.",
+          "rationale": "Running verilex --project <root> --changed <rel> from another directory previously resolved against cwd and missed every claim, so anchoring relative paths at p.Root aligns index, plan, and run. Verified by TestRelativeChangedPathResolvesAgainstProject and verify-verilex plan.md; symlinks outside root keep existing EvalSymlinks behavior.",
+          "author": "pilot/55-checkout-paths-v2"
+        }
+      ]
+    },
+    {
+      "path": "tests/checkout_paths_test.go",
+      "summary": "Add end-to-end CLI regressions for Git-mode permissions, S7 group/other execute drift, project-relative --changed paths, and legacy group-writable upgrades.",
+      "annotations": [
+        {
+          "newRange": [1, 510],
+          "summary": "Checkout path, S7 root-execute, and upgrade tests drive compiled verilex binaries across drift, skip, and changed-path flows.",
+          "rationale": "TestGroupExecuteGreenNotReusedAfterChmod0644 proves a green at 0654 is not reused after chmod 0644 for both word files and a root-executed input binary under unshare --map-root-user, and fails on e57846f before passing on 7ae0da0. Verified by full scripts/ci on 7ae0da0; macOS CI runs after push.",
+          "author": "pilot/55-checkout-paths-v2"
+        }
+      ]
+    }
+  ]
+}

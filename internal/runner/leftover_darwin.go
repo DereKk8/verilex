@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"os"
-	"slices"
 
 	"golang.org/x/sys/unix"
 )
@@ -22,26 +21,30 @@ func leftovers(leader int, _ uint64, marker string) (procs, error) {
 		return procs{}, err
 	}
 	uid := uint32(os.Getuid())
+	self := os.Getpid()
+	needle := []byte(marker)
 	var pids []int
 	for _, p := range all {
 		pid := int(p.Proc.P_pid)
-		if pid <= 0 || p.Proc.P_stat == zombie {
+		if pid <= 0 || pid == self || p.Proc.P_stat == zombie {
 			continue
 		}
-		if leader > 0 && int(p.Eproc.Pgid) == leader {
-			pids = append(pids, pid)
-			continue
-		}
-		if session, err := unix.Getsid(pid); leader > 0 && err == nil && session == leader {
-			pids = append(pids, pid)
-			continue
+		if leader > 0 {
+			if int(p.Eproc.Pgid) == leader {
+				pids = append(pids, pid)
+				continue
+			}
+			if session, err := unix.Getsid(pid); err == nil && session == leader {
+				pids = append(pids, pid)
+				continue
+			}
 		}
 		// Only this user's processes show their environment; another user's cannot be the word's
 		// unless it moved to that user, and then verilex could not stop it anyway.
 		if p.Eproc.Ucred.Uid != uid {
 			continue
 		}
-		if args, err := unix.SysctlRaw("kern.procargs2", pid); err == nil && carries(args, marker) {
+		if args, err := unix.SysctlRaw("kern.procargs2", pid); err == nil && carries(args, needle) {
 			pids = append(pids, pid)
 		}
 	}
@@ -60,7 +63,7 @@ func adopt() error { return nil }
 // the environment, each string NUL-terminated. An argument is not matched, so a process that only
 // names marker, such as `pgrep -f VERILEX_RUN=<id>` watching a run, is not taken for the run's.
 // The padding cannot be told from an empty first argument, which this reads as padding, as ps does.
-func carries(args []byte, marker string) bool {
+func carries(args, marker []byte) bool {
 	if len(args) < 4 {
 		return false
 	}
@@ -79,7 +82,17 @@ func carries(args []byte, marker string) bool {
 		}
 		rest = rest[end+1:]
 	}
-	return bytes.Contains(slices.Concat([]byte{0}, rest, []byte{0}), []byte("\x00"+marker+"\x00"))
+	for len(rest) > 0 {
+		end = bytes.IndexByte(rest, 0)
+		if end < 0 {
+			return bytes.Equal(rest, marker)
+		}
+		if end == len(marker) && bytes.Equal(rest[:end], marker) {
+			return true
+		}
+		rest = rest[end+1:]
+	}
+	return false
 }
 
 // strays lists nothing: macOS has no child subreaper, so verilex adopts no process (see adopt).

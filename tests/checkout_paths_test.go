@@ -1,18 +1,26 @@
 package tests
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/DereKk8/verilex/internal/curation"
+	"github.com/DereKk8/verilex/internal/dictionary"
+	"github.com/DereKk8/verilex/internal/fingerprint"
+	"github.com/DereKk8/verilex/internal/grouping"
+	"github.com/DereKk8/verilex/internal/lifecycle"
 	"github.com/DereKk8/verilex/internal/runner"
 )
 
@@ -151,6 +159,22 @@ func TestRelativeChangedPathResolvesAgainstProject(t *testing.T) {
 			t.Fatalf("stdout %q", got.stdout)
 		}
 	})
+	// A path given from a repository root above the project, as git diff prints it, hits nothing.
+	// The verdict names the path and the root relative paths are read from. Issue #165.
+	t.Run("repository-root path", func(t *testing.T) {
+		repoPath := filepath.Join(filepath.Base(root), "bin", "tally")
+		project, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		notice := "no claim covers this change (" + repoPath + " maps to nothing; relative --changed paths are read from the project root " + project + "); fall back to the product verify skill"
+		got := verilexIn(t, root, filepath.Dir(root), "--project", root, "run", "--changed", repoPath)
+		equal(t, got.code, 2)
+		contains(t, got.stdout, "inconclusive: "+notice+"\n")
+		got = verilexIn(t, root, filepath.Dir(root), "--project", root, "plan", "--changed", repoPath)
+		equal(t, got.code, 2)
+		equal(t, got.stdout, "plan: inconclusive: "+notice+"\n")
+	})
 	t.Run("absolute", func(t *testing.T) {
 		got := verilexIn(t, root, outside, "--project", root, "index", "--changed", filepath.Join(root, "bin", "tally"))
 		equal(t, got.code, 0)
@@ -162,7 +186,9 @@ func TestRelativeChangedPathResolvesAgainstProject(t *testing.T) {
 // Bits git does not record leave the admitted digests and the proof stamps alone when no
 // execute bit changes. 0700 keeps the owner execute bit, and directory modes are ignored.
 // Group or other execute bits without owner execute (0654, 0645) stay in the digest because
-// root or a non-owner can execute the file, so they drift and force a live run.
+// root or a non-owner can execute the file, so they drift and force a live run. So do a file's
+// set-user-ID, set-group-ID and sticky bits: Git never sets them, and a set-user-ID binary runs
+// as another user.
 func TestUntrackedPermissionBitsKeepDigestsAndSkip(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -174,9 +200,15 @@ func TestUntrackedPermissionBitsKeepDigestsAndSkip(t *testing.T) {
 		{"directory 0700", filepath.Join(".verilex", "words", "item-stored"), 0o700, false},
 		{"group execute only", filepath.Join(".verilex", "words", "item-stored", "word.md"), 0o654, true},
 		{"other execute only", filepath.Join(".verilex", "words", "item-stored", "word.md"), 0o645, true},
+		{"set-user-ID", filepath.Join(".verilex", "words", "item-stored", "run"), 0o755 | os.ModeSetuid, true},
+		{"set-group-ID", filepath.Join(".verilex", "words", "item-stored", "run"), 0o755 | os.ModeSetgid, true},
+		{"sticky", filepath.Join(".verilex", "words", "item-stored", "word.md"), 0o644 | os.ModeSticky, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			if c.mode&os.ModeSticky != 0 && runtime.GOOS != "linux" {
+				t.Skip("only Linux lets a user other than root set the sticky bit on a file")
+			}
 			root := admittedSkippingCheckout(t)
 			beforeRun := verilex(t, root, nil, "run", "--json", chain)
 			equal(t, beforeRun.code, 0)
@@ -187,6 +219,9 @@ func TestUntrackedPermissionBitsKeepDigestsAndSkip(t *testing.T) {
 			}
 			if err := os.Chmod(filepath.Join(root, c.path), c.mode); err != nil {
 				t.Fatal(err)
+			}
+			if info, err := os.Stat(filepath.Join(root, c.path)); err != nil || info.Mode()&^os.ModeDir != c.mode {
+				t.Fatalf("%s is not at %v: %v %v", c.path, c.mode, info.Mode(), err)
 			}
 			if !c.drift {
 				equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (3 admitted)\n")
@@ -310,6 +345,9 @@ func TestGroupExecuteGreenNotReusedAfterChmod0644(t *testing.T) {
 type nsIdentity struct {
 	name     string
 	uid, gid int
+	// effectiveOnly sets only the effective user and group, so the real identity stays root, as
+	// under a set-user-ID wrapper.
+	effectiveOnly bool
 }
 
 // runAsIdentity runs the copied verilex binary inside a subordinate user namespace as id.
@@ -319,9 +357,16 @@ func runAsIdentity(t *testing.T, base string, id nsIdentity, args ...string) out
 	t.Helper()
 	bin := filepath.Join(base, "verilex")
 	nsArgs := []string{"--map-auto", "--map-root-user"}
-	if id.uid == 0 && id.gid == 0 {
+	switch {
+	case id.uid == 0 && id.gid == 0:
 		nsArgs = append(nsArgs, bin)
-	} else {
+	case id.effectiveOnly:
+		nsArgs = append(nsArgs, "setpriv",
+			fmt.Sprintf("--euid=%d", id.uid),
+			fmt.Sprintf("--egid=%d", id.gid),
+			fmt.Sprintf("--groups=%d", id.gid),
+			"--", bin)
+	default:
 		nsArgs = append(nsArgs, "setpriv",
 			fmt.Sprintf("--reuid=%d", id.uid),
 			fmt.Sprintf("--regid=%d", id.gid),
@@ -432,10 +477,10 @@ func TestExecuteBitChangesAcrossIdentitiesNeverReuseGreen(t *testing.T) {
 		}
 	}
 
-	owner := nsIdentity{"owner", 1001, 1500}
-	rootID := nsIdentity{"root", 0, 0}
-	group := nsIdentity{"group", 1002, 1500}
-	other := nsIdentity{"other", 1003, 1600}
+	owner := nsIdentity{name: "owner", uid: 1001, gid: 1500}
+	rootID := nsIdentity{name: "root"}
+	group := nsIdentity{name: "group", uid: 1002, gid: 1500}
+	other := nsIdentity{name: "other", uid: 1003, gid: 1600}
 
 	nsExec(t, "chown", "-R", "1001:1500", root,
 		filepath.Join(base, "state"), filepath.Join(base, "stores"),
@@ -591,6 +636,39 @@ func TestExecuteBitChangesAcrossIdentitiesNeverReuseGreen(t *testing.T) {
 		contains(t, r.stdout, "inconclusive:")
 	})
 
+	// A process whose real user is root and whose effective user is the group member execs
+	// bin/tally as the group member. A green root recorded at 0765, where root can execute and
+	// the group member cannot, must not be reused; at 0775 both can, so it is. Issue #166.
+	t.Run("effective user other than the real user", func(t *testing.T) {
+		effective := nsIdentity{"effective group member", 1002, 1500, true}
+		for _, c := range []struct {
+			mode os.FileMode
+			plan string
+		}{
+			{0o765, "plan: skip 0, run 3; store-open: input bin/tally changed\n"},
+			{0o775, "plan: skip 3, run 0\n"},
+		} {
+			nsExec(t, "rm", "-rf", filepath.Join(base, "state", "tally", "ledger"))
+			setMode(tallyBin, c.mode)
+			openShared()
+			got := runAsIdentity(t, base, rootID, "run", chain)
+			equal(t, got.code, 0)
+			contains(t, got.stdout, "green: 3 green")
+			openShared()
+			plan := runAsIdentity(t, base, effective, "plan", chain).stdout
+			if !strings.HasPrefix(plan, c.plan) {
+				t.Fatalf("at %04o the effective group member plans %q, want %q", c.mode, plan, c.plan)
+			}
+			if c.mode == 0o765 {
+				run := runAsIdentity(t, base, effective, "run", chain)
+				if strings.Contains(run.stdout, "skipped") {
+					t.Fatalf("the effective group member reused root's green: %q", run.stdout)
+				}
+			}
+			openShared()
+		}
+	})
+
 	// Shared binding (frame/refresh): removing group execute changes the group member's frame stamp.
 	t.Run("group remove g+x on frame script", func(t *testing.T) {
 		nsExec(t, "rm", "-rf", filepath.Join(base, "state", "tally", "ledger"))
@@ -656,63 +734,193 @@ func TestRemovingOwnerExecuteInvalidatesAdmissionAndStamp(t *testing.T) {
 	}
 }
 
-// This is the last main build before Git-mode normalization. Build the actual old
-// CLI so the regression tests read records the old onboarding flow really wrote.
-func legacyPermissionBinary(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	archive := filepath.Join(dir, "source.tar")
-	build := exec.Command("go", "build", "-C", dir, "-o", filepath.Join(dir, "verilex"), "./cmd/verilex")
-	// Strip GOFLAGS so scripts/ci's -cover flag does not instrument the old commit with a mismatched covmeta.
-	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "GOFLAGS=") {
-			build.Env = append(build.Env, entry)
-		}
-	}
-	for _, cmd := range []*exec.Cmd{
-		exec.Command("git", "-C", "..", "archive", "--format=tar", "--output="+archive, "70424d426ec0"),
-		exec.Command("tar", "-xf", archive, "-C", dir),
-		build,
-	} {
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%v: %v\n%s", cmd.Args, err, out)
-		}
-	}
-	return filepath.Join(dir, "verilex")
-}
+// The full-mode records below are the ones verilex 70424d4, the last build before Git-mode
+// normalization, wrote: every word file, frame file and shared word file, and every directory of
+// the frame and the shared word files, hashed with its full permission. The test computes them
+// on its own, so it needs neither git history nor an older build.
 
-func verilexBinary(t *testing.T, bin, root string, args ...string) output {
+// fullModeWordDigest is a word's digest as verilex 70424d4 stored it.
+func fullModeWordDigest(t *testing.T, w dictionary.Word) string {
 	t.Helper()
-	cmd, stdout, stderr := command(root, nil, args...)
-	cmd.Path, cmd.Args[0] = bin, bin
-	filtered := make([]string, 0, len(cmd.Env))
-	for _, entry := range cmd.Env {
-		if !strings.HasPrefix(entry, "GOCOVERDIR=") {
-			filtered = append(filtered, entry)
+	h := sha256.New()
+	err := filepath.WalkDir(w.Path, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-	}
-	cmd.Env = filtered
-	if err := cmd.Start(); err != nil {
+		if d.IsDir() {
+			if d.Name() == "__pycache__" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(w.Path, path)
+		if err != nil || rel == "admission.json" || rel == "admission.json.tmp" {
+			return err
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(h, "%s\x00%o\x00%d\x00", filepath.ToSlash(rel), info.Mode().Perm(), len(data))
+		h.Write(data)
+		return nil
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	return (&process{cmd, stdout, stderr}).wait(t)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
+// fullModeBinding is a project's binding digests as verilex 70424d4 stored them, by part.
+func fullModeBinding(t *testing.T, p dictionary.Project) map[string]string {
+	t.Helper()
+	parts, err := fingerprint.Binding(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := func(path string, info fs.FileInfo) string {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256([]byte(fmt.Sprintf("file %o\n%s", info.Mode().Perm(), data)))
+		return hex.EncodeToString(sum[:])
+	}
+	binding := map[string]string{}
+	for _, part := range parts {
+		lines := make([]string, len(part.Names))
+		for i, name := range part.Names {
+			root := filepath.Join(part.Dir, name)
+			info, err := os.Stat(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !info.IsDir() {
+				lines[i] = name + "=" + file(root, info)
+				continue
+			}
+			var tree strings.Builder
+			err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				rel, err := filepath.Rel(root, path)
+				if err != nil {
+					return err
+				}
+				info, err := os.Stat(path)
+				if err != nil {
+					return err
+				}
+				if info.IsDir() {
+					if d.Name() == "__pycache__" {
+						return filepath.SkipDir
+					}
+					fmt.Fprintf(&tree, "%q dir %o\n", rel, info.Mode().Perm())
+					return nil
+				}
+				fmt.Fprintf(&tree, "%q %s\n", rel, file(path, info))
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines[i] = name + "=" + fingerprint.Of(tree.String())
+		}
+		binding[part.Name] = fingerprint.Of(strings.Join(lines, "\n"))
+	}
+	return binding
+}
+
+// asFullModeOnboarding rewrites every onboarding decision of root to hold the full-mode digests,
+// sealed, as verilex 70424d4 left them. The checkout must differ from 0644 and 0755 files and
+// 0755 directories, or the rewrite would change nothing.
+func asFullModeOnboarding(t *testing.T, root string) {
+	t.Helper()
+	project, err := dictionary.FindProject(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	words, err := lifecycle.LoadWords(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := grouping.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := fullModeBinding(t, project)
+	for _, w := range words {
+		d, ok := g.Words[w.Name]
+		if !ok {
+			continue
+		}
+		digest := fullModeWordDigest(t, w)
+		if digest == d.Digest || maps.Equal(binding, d.Binding) {
+			t.Fatalf("%s: the full-mode digests equal the current ones, so the checkout tests no upgrade", w.Name)
+		}
+		d.Digest, d.Binding = digest, binding
+		g.Set(w.Name, d)
+	}
+	if err := grouping.Save(project, g); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fullModeJSON rewrites the word and binding digests of a packet or admission record at path to
+// the full-mode ones verilex 70424d4 wrote, keeping every other field.
+func fullModeJSON(t *testing.T, root, name, path, wordKey string) {
+	t.Helper()
+	project, err := dictionary.FindProject(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	words, err := lifecycle.LoadWords(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(words, func(w dictionary.Word) bool { return w.Name == name })
+	if i < 0 {
+		t.Fatalf("no word %s", name)
+	}
+	var record map[string]any
+	if err := json.Unmarshal([]byte(read(t, path)), &record); err != nil {
+		t.Fatal(err)
+	}
+	digest := fullModeWordDigest(t, words[i])
+	if record[wordKey] == digest {
+		t.Fatalf("%s: the full-mode word digest equals the current one", path)
+	}
+	record[wordKey], record["binding"] = digest, fullModeBinding(t, project)
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, string(data)+"\n", 0o664)
+}
+
+// Records verilex wrote before Git-mode normalization on a group-writable checkout hold full
+// modes. This verilex still accepts them while nothing Git records changed, and drifts on any
+// change: an onboarding decision, an admission record, and a packet proposed before the upgrade
+// and admitted after it. Issues #153 and #154.
 func TestLegacyGroupWritableAdmissionSurvivesUpgrade(t *testing.T) {
-	old := legacyPermissionBinary(t)
 	root := product(t)
 	groupWritable(t, filepath.Join(root, ".verilex"))
 	for range 2 {
-		got := verilexBinary(t, old, root, "run", chain)
+		got := verilex(t, root, nil, "run", chain)
 		equal(t, got.code, 0)
 		contains(t, got.stdout, "green: 3 green")
 	}
 	for _, word := range []string{"store-open", "item-stored", "item-listed"} {
-		got := verilexBinary(t, old, root, "onboard", word)
+		got := verilex(t, root, nil, "onboard", word)
 		equal(t, got.code, 0)
 		contains(t, got.stdout, "onboarded")
 	}
-	equal(t, verilexBinary(t, old, root, "check").stdout, "check: no drift (3 admitted)\n")
+	asFullModeOnboarding(t, root)
 
 	t.Run("unchanged", func(t *testing.T) {
 		equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (3 admitted)\n")
@@ -723,15 +931,17 @@ func TestLegacyGroupWritableAdmissionSurvivesUpgrade(t *testing.T) {
 
 	for _, c := range []struct {
 		name, path, reason string
-		mode               bool
+		mode               os.FileMode
 	}{
-		{"word byte", ".verilex/words/item-stored/word.md", "item-stored: the word's files changed since onboarding", false},
-		{"word mode", ".verilex/words/item-stored/word.md", "item-stored: the word's files changed since onboarding", true},
-		{"frame byte", ".verilex/frame/launch", "the frame changed since onboarding", false},
-		{"frame file mode", ".verilex/frame/refresh", "the frame changed since onboarding", true},
-		{"frame dir mode", ".verilex/frame", "the frame changed since onboarding", true},
-		{"shared byte", ".verilex/words/tally_word.py", "the shared word files changed since onboarding", false},
-		{"shared mode", ".verilex/words/tally_word.py", "the shared word files changed since onboarding", true},
+		{"word byte", ".verilex/words/item-stored/word.md", "item-stored: the word's files changed since onboarding", 0},
+		{"word mode", ".verilex/words/item-stored/word.md", "item-stored: the word's files changed since onboarding", 0o100},
+		{"word set-user-ID", ".verilex/words/item-stored/run", "item-stored: the word's files changed since onboarding", os.ModeSetuid},
+		{"frame byte", ".verilex/frame/launch", "the frame changed since onboarding", 0},
+		{"frame file mode", ".verilex/frame/refresh", "the frame changed since onboarding", 0o100},
+		{"frame set-user-ID", ".verilex/frame/refresh", "the frame changed since onboarding", os.ModeSetuid},
+		{"frame dir mode", ".verilex/frame", "the frame changed since onboarding", 0o020},
+		{"shared byte", ".verilex/words/tally_word.py", "the shared word files changed since onboarding", 0},
+		{"shared mode", ".verilex/words/tally_word.py", "the shared word files changed since onboarding", 0o100},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := filepath.Join(root, c.path)
@@ -739,12 +949,8 @@ func TestLegacyGroupWritableAdmissionSurvivesUpgrade(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.mode {
-				bit := os.FileMode(0o100)
-				if info.IsDir() {
-					bit = 0o020
-				}
-				if err := os.Chmod(path, info.Mode().Perm()^bit); err != nil {
+			if c.mode != 0 {
+				if err := os.Chmod(path, info.Mode().Perm()^c.mode); err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() {
@@ -768,25 +974,32 @@ func TestLegacyGroupWritableAdmissionSurvivesUpgrade(t *testing.T) {
 		addWord(t, cRoot, "store-glanced", `echo '{"verdict": "pass", "observation": "fine"}'`+"\n")
 		groupWritable(t, filepath.Join(cRoot, ".verilex"))
 		for range 2 {
-			got := verilexBinary(t, old, cRoot, "run", "store-open | store-glanced")
+			got := verilex(t, cRoot, nil, "run", "store-open | store-glanced")
 			equal(t, got.code, 0)
 			contains(t, got.stdout, "green: 2 green")
 		}
-		prop := verilexBinary(t, old, cRoot, "propose", "store-glanced")
+		prop := verilex(t, cRoot, nil, "propose", "store-glanced")
 		equal(t, prop.code, 0)
 		packetPath := regexp.MustCompile(`packet: (\S+)`).FindStringSubmatch(prop.stdout)[1]
+		fullModeJSON(t, cRoot, "store-glanced", packetPath, "word_digest")
 		var packet curation.Packet
 		if err := json.Unmarshal([]byte(read(t, packetPath)), &packet); err != nil {
 			t.Fatal(err)
 		}
 		file := verdict(t, cRoot, `{"word": "store-glanced", "packet": "`+packet.ID+`", "verdict": "admit", "curator": "m"}`)
-		got := verilexBinary(t, old, cRoot, "admit", "store-glanced", "--verdict", file)
+		got := verilex(t, cRoot, nil, "admit", "store-glanced", "--verdict", file)
+		equal(t, got.stderr, "")
 		equal(t, got.code, 0)
-		equal(t, verilexBinary(t, old, cRoot, "check").stdout, "check: no drift (1 admitted)\n")
-
+		contains(t, got.stdout, "admitted store-glanced")
 		equal(t, verilex(t, cRoot, nil, "check").stdout, "check: no drift (1 admitted)\n")
 
 		wordFile := filepath.Join(cRoot, ".verilex", "words", "store-glanced", "word.md")
+		// The admission keeps the digests the curator judged: here the packet's full-mode ones.
+		var admission lifecycle.Admission
+		if err := json.Unmarshal([]byte(read(t, filepath.Join(filepath.Dir(wordFile), "admission.json"))), &admission); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, admission.WordDigest, packet.WordDigest)
 		info, err := os.Stat(wordFile)
 		if err != nil {
 			t.Fatal(err)

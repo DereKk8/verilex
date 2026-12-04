@@ -12,6 +12,7 @@ import (
 // Spaces inside a literal can change what the caller requires. The judge must see the exact
 // text, and the changed literal must not reuse the earlier answer.
 func TestLiteralWhitespaceReachesTheJudgeAndInvalidatesReuse(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	brain := writeBrain(t, dir, "#!/bin/sh\ntouch \"$HOME/started\"\n")
 	log := filepath.Join(dir, "requests.jsonl")
@@ -51,6 +52,7 @@ func TestLiteralWhitespaceReachesTheJudgeAndInvalidatesReuse(t *testing.T) {
 // A malformed dependency answer must neither start the brain nor enter the judgment store.
 // Check both the raw protocol and a provider envelope, whose outer metadata remains allowed.
 func TestJudgeAnswerSchemaIsEnforcedBeforeStartingTheBrain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, answer string }{
 		{"missing reason", `{"coverage":"full","claims":["store-opened"],"confidence":0.9}`},
 		{"extra property", `{"coverage":"full","claims":["store-opened"],"confidence":0.9,"reason":"opens","trust_me":true}`},
@@ -70,6 +72,7 @@ func TestJudgeAnswerSchemaIsEnforcedBeforeStartingTheBrain(t *testing.T) {
 				answer = `{"type":"result","is_error":false,"provider_metadata":"allowed","structured_output":` + answer + `}`
 			}
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				dir := t.TempDir()
 				green := claimRun("green", "r1", []string{"store-opened"}, nil)
 				fake := writeFake(t, dir, fakeFiles{run: green, ticket: intentTicket("prove the store opens")})
@@ -111,6 +114,7 @@ func TestJudgeAnswerSchemaIsEnforcedBeforeStartingTheBrain(t *testing.T) {
 // A delayed full must apply an already recorded none before it starts a brain. Both launchers
 // miss the cache, but the none finishes before the full is allowed to answer.
 func TestConcurrentJudgmentsApplyTheStoredCautiousAnswer(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	intent := "prove the store opens"
 	green := claimRun("green", "r1", []string{"store-opened"}, nil)
@@ -205,6 +209,7 @@ func awaitGate(t *testing.T, dir string) {
 // A fresh cautious answer the store cannot keep still decides its run: a full another launcher
 // stored while this judge ran must not replace it.
 func TestUnstoredCautiousAnswerBeatsAFullStoredMeanwhile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	intent := "prove the store opens"
 	green := claimRun("green", "r1", []string{"store-opened"}, nil)
@@ -258,6 +263,7 @@ func TestUnstoredCautiousAnswerBeatsAFullStoredMeanwhile(t *testing.T) {
 // An explicit judge path is literal, even when its filename contains a template placeholder.
 // Its answer must not be supplied by another executable or poison reuse by the genuine judge.
 func TestLiteralJudgePathCannotPoisonReuse(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	green := claimRun("green", "r1", []string{"store-opened"}, nil)
 	fake := writeFake(t, dir, fakeFiles{run: green, ticket: intentTicket(trap)})
@@ -294,6 +300,7 @@ func TestLiteralJudgePathCannotPoisonReuse(t *testing.T) {
 // A judge replaced after the launcher stamped it must not store its answer under the original's
 // identity: the next run with the original restored would reuse that answer without asking it.
 func TestJudgeReplacedWhileTheLauncherRunsIsNotStamped(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	green := claimRun("green", "r1", []string{"store-opened"}, nil)
 	fake := writeFake(t, dir, fakeFiles{run: green, ticket: intentTicket(trap)})

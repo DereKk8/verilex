@@ -24,9 +24,9 @@ var identities = []identity{
 	{"other", 0o001},
 }
 
-func (id identity) runnable(path string) bool {
+func (id identity) runnable(path string) (bool, error) {
 	info, err := os.Stat(path)
-	return err == nil && info.Mode().Perm()&id.bits != 0
+	return err == nil && info.Mode().Perm()&id.bits != 0, nil
 }
 
 // A proof stamp changes whenever the running identity gains or loses execute permission, for
@@ -50,7 +50,7 @@ func TestProofFingerprintFollowsWhoCanExecute(t *testing.T) {
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	at := func(mode fs.FileMode, runnable func(string) bool) (string, bool) {
+	at := func(mode fs.FileMode, runnable func(string) (bool, error)) (string, bool) {
 		t.Helper()
 		if err := os.Chmod(path, mode); err != nil {
 			t.Fatal(err)
@@ -59,7 +59,11 @@ func TestProofFingerprintFollowsWhoCanExecute(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return digest, runnable != nil && runnable(path)
+		if runnable == nil {
+			return digest, false
+		}
+		can, _ := runnable(path)
+		return digest, can
 	}
 	for _, id := range identities {
 		for _, tr := range transitions {
@@ -123,5 +127,41 @@ func TestProofFingerprintDiffersAcrossIdentities(t *testing.T) {
 		if digest == owner {
 			t.Errorf("%s cannot execute a 0744 file, yet shares the owner's proof digest", id.name)
 		}
+	}
+}
+
+type fakeInfo struct {
+	fs.FileInfo
+	mode fs.FileMode
+}
+
+func (f fakeInfo) Mode() fs.FileMode { return f.mode }
+func (f fakeInfo) IsDir() bool       { return f.mode.IsDir() }
+
+// Git never sets a set-user-ID, set-group-ID or sticky bit, so a file that gains one differs
+// from the file a record stored, in the current rule and in the legacy full-mode rule. A file
+// without them keeps the digests both rules gave before they counted special bits.
+func TestSpecialBitsChangeRecordedAndLegacyPerm(t *testing.T) {
+	for _, base := range []fs.FileMode{0o755, 0o644, 0o654, 0o700} {
+		plain := fakeInfo{mode: base}
+		if got, want := LegacyPerm(plain), base; got != want {
+			t.Errorf("LegacyPerm(%04o) = %04o, want the full mode as earlier records stored it", base, got)
+		}
+		for _, bit := range []struct {
+			mode fs.FileMode
+			unix fs.FileMode
+		}{{fs.ModeSetuid, 0o4000}, {fs.ModeSetgid, 0o2000}, {fs.ModeSticky, 0o1000}} {
+			marked := fakeInfo{mode: base | bit.mode}
+			if got, want := RecordedPerm(marked), RecordedPerm(plain)|bit.unix; got != want {
+				t.Errorf("RecordedPerm(%04o with %v) = %04o, want %04o", base, bit.mode, got, want)
+			}
+			if got, want := LegacyPerm(marked), base|bit.unix; got != want {
+				t.Errorf("LegacyPerm(%04o with %v) = %04o, want %04o", base, bit.mode, got, want)
+			}
+		}
+	}
+	dir := fakeInfo{mode: fs.ModeDir | fs.ModeSetgid | fs.ModeSticky | 0o775}
+	if got := RecordedPerm(dir); got != 0o755 {
+		t.Errorf("RecordedPerm of a directory = %04o, want 0755: Git stores no directory mode", got)
 	}
 }

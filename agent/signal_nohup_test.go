@@ -12,6 +12,7 @@ import (
 
 // A launcher started under nohup keeps SIGHUP ignored: a closed terminal does not end its run.
 func TestNohupRunSurvivesHangup(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fake := writeFake(t, dir, fakeFiles{run: claimRun("green", "r1", []string{"store-opened"}, nil), ticket: ticketJSON("stub", "stub")})
 	brain := writeBrain(t, dir, holdBrain+"verilex run --json --named store-opened\n")

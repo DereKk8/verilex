@@ -13,17 +13,23 @@ import (
 )
 
 // TestVerdictRule checks docs/verdict-rule.md row by row: subtest NN is row NN, with that row's
-// spec, the brain's runs and the verdict. Change the two together.
+// spec, the brain's runs and the verdict. Change the two together. Each row gets its own product,
+// because parallel rows must not see one another's files: row 06's sandbox probe writes into its project.
 func TestVerdictRule(t *testing.T) {
-	_, product, _ := changedProduct(t)
 	for _, row := range verdictRule {
-		t.Run(row.name, func(t *testing.T) { row.run(t, product) })
+		t.Run(row.name, func(t *testing.T) {
+			if row.endsAfter == "" {
+				t.Parallel()
+			}
+			row.run(t, changedProduct(t).product)
+		})
 	}
 }
 
 // The docs table and verdictRule hold the same rows in the same order, with the same verdict,
 // exit and printed run, so neither can change alone.
 func TestVerdictRuleMatchesDocs(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repo, "docs", "verdict-rule.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -101,11 +107,6 @@ var verdictRule = []rule{
 		brain: "verilex run --claim store-opened > /dev/null\n",
 		during: func(t *testing.T, r *ruleRun) {
 			path := filepath.Join(r.product, "bin", "tally")
-			before, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { writeNoFork(path, before, 0o755) })
 			appendLine(t, path, "# changed while the brain ran\n")
 		},
 		exit: 2, stderr: []string{"inconclusive: the project changed during the run", "bin/tally"},
@@ -115,14 +116,14 @@ var verdictRule = []rule{
 		brain: "verilex run --claim store-opened > /dev/null\n",
 		during: func(t *testing.T, r *ruleRun) {
 			cmd := exec.Command(coreBin, "--project", r.product, "run", "--keep", "--claim", "store-opened")
-			cmd.Env = append(os.Environ(), "VERILEX_HOME="+r.home, "VERILEX_LEDGER="+filepath.Join(r.dir, "host-ledger"))
+			cmd.Env = append(append(os.Environ(), r.env...), "VERILEX_HOME="+r.home, "VERILEX_LEDGER="+filepath.Join(r.dir, "host-ledger"))
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%v\n%s", err, out)
 			}
 		},
 		exit: 2, stderr: []string{"did not come through the launcher", "kept its instance; the launcher tore it down"},
 		check: func(t *testing.T, r *ruleRun, got kept) {
-			if rows := instancesDown(t, r.product, r.home); len(rows) != 2 {
+			if rows := instancesDown(t, r.product, r.home, r.stores); len(rows) != 2 {
 				t.Fatalf("home runs %+v, want the host's and the brain's", rows)
 			}
 		},
@@ -366,12 +367,18 @@ type rule struct {
 // ruleRun is one row's launch: its directory, the project and home the launcher uses, and the
 // launcher flags and environment the row's setup adds.
 type ruleRun struct {
-	dir, product, home, status string
-	args, env                  []string
+	dir, product, home, stores, status string
+	args, env                          []string
 }
 
 func (row rule) run(t *testing.T, product string) {
-	r := &ruleRun{dir: t.TempDir(), product: product}
+	stores := t.TempDir()
+	r := &ruleRun{
+		dir:     t.TempDir(),
+		product: product,
+		stores:  stores,
+		env:     []string{"XDG_CONFIG_HOME=" + t.TempDir(), "TALLY_STORES=" + stores},
+	}
 	r.home = filepath.Join(r.dir, "home")
 	if row.setup != nil {
 		row.setup(t, r)

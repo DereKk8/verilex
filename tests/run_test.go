@@ -24,14 +24,22 @@ import (
 
 const chain = "store-open | item-stored apple | item-listed apple"
 
-var binary string
+var (
+	binary   string
+	workRoot string
+)
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "verilex-test-")
 	if err != nil {
 		panic(err)
 	}
-	binary = filepath.Join(dir, "verilex")
+	workRoot, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		os.RemoveAll(dir)
+		panic(err)
+	}
+	binary = filepath.Join(workRoot, "verilex")
 	cmd := exec.Command("go", "build", "-o", binary, "../cmd/verilex")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		os.RemoveAll(dir)
@@ -234,6 +242,7 @@ func addWord(t *testing.T, root, name, script string) {
 }
 
 func TestPassingChainCleansUpInstanceAndKeepsEvidence(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	done := verilex(t, root, nil, "run", chain)
 	if done.code != 0 {
@@ -253,6 +262,7 @@ func TestPassingChainCleansUpInstanceAndKeepsEvidence(t *testing.T) {
 }
 
 func TestPlantedDefectIsRedAtWordThatProvesIt(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	done := verilex(t, root, map[string]string{"TALLY_DEFECT": "drop-adds"}, "run", chain)
 	equal(t, done.code, 1)
@@ -265,6 +275,7 @@ func TestPlantedDefectIsRedAtWordThatProvesIt(t *testing.T) {
 }
 
 func TestEnvironmentTroubleIsInconclusiveNeverRed(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	done := verilex(t, root, map[string]string{"TALLY_SIMULATE_LOCK": "1"}, "run", chain)
 	equal(t, done.code, 2)
@@ -279,6 +290,7 @@ func TestEnvironmentTroubleIsInconclusiveNeverRed(t *testing.T) {
 }
 
 func TestChainAgainstOrderOfRealityIsRefusedBeforeLaunch(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	done := verilex(t, root, nil, "run", "item-stored apple | store-open")
 	equal(t, done.code, 2)
@@ -290,12 +302,14 @@ func TestChainAgainstOrderOfRealityIsRefusedBeforeLaunch(t *testing.T) {
 }
 
 func TestUnknownWordAndWrongArityAreRefused(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	equal(t, verilex(t, root, nil, "run", "store-open | item-sold apple").stderr, "verilex: refused: unknown word 'item-sold'; `verilex words` lists the dictionary\n")
 	equal(t, verilex(t, root, nil, "run", "store-open | item-stored").stderr, "verilex: refused: item-stored takes 1 argument(s) ['name'], got []\n")
 }
 
 func TestInstanceRunDidNotLaunchIsRefusedAndLeftIntact(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	other := filepath.Join(t.TempDir(), "dev-store")
 	if err := os.Mkdir(other, 0755); err != nil {
@@ -313,6 +327,7 @@ func TestInstanceRunDidNotLaunchIsRefusedAndLeftIntact(t *testing.T) {
 }
 
 func TestDishonestWordResultsAreInconclusive(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ name, script, reason string }{
 		{"no-observation", `echo '{"verdict": "pass"}'` + "\n", "pass without a second observation"},
 		{"no-preconditions", `echo '{"verdict": "fail", "detail": "broken"}'` + "\nexit 1\n", "fail without stating that its preconditions held"},
@@ -332,6 +347,7 @@ func TestDishonestWordResultsAreInconclusive(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			root := product(t)
 			addWord(t, root, "store-glanced", c.script)
 			done := verilex(t, root, nil, "run", "store-open | store-glanced")
@@ -346,6 +362,7 @@ func TestDishonestWordResultsAreInconclusive(t *testing.T) {
 }
 
 func TestKeptInstanceListedUntilCleanedUp(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	done := verilex(t, root, nil, "run", "store-open", "--keep")
 	equal(t, done.code, 0)
@@ -359,6 +376,7 @@ func TestKeptInstanceListedUntilCleanedUp(t *testing.T) {
 
 // A run kept under a relative VERILEX_HOME is cleaned up from any directory that names the same home.
 func TestRelativeStateHomeCleansUpFromAnotherDirectory(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	base := filepath.Dir(root)
 	home := filepath.Join(base, "home")
@@ -406,6 +424,7 @@ func entries(t *testing.T, dir string) []string {
 }
 
 func TestDoctorRefusalAfterRedWordMakesRunInconclusive(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	script := `python3 -c "import json, os, pathlib; p = pathlib.Path(json.loads(os.environ['VERILEX_INSTANCE'])['store']) / 'owner'; p.unlink()"` + "\n" + `echo '{"verdict": "fail", "preconditions_held": true, "detail": "failed and corrupted"}'` + "\nexit 1\n"
 	addWord(t, root, "store-corrupted", script)
@@ -431,6 +450,7 @@ func TestDoctorRefusalAfterRedWordMakesRunInconclusive(t *testing.T) {
 }
 
 func TestCleanupEvidenceSecretLeakMakesRunInconclusive(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	path := filepath.Join(root, ".verilex", "frame", "cleanup")
 	write(t, path, read(t, path)+"\nfrom pathlib import Path\nimport os\n"+`(Path(os.environ["VERILEX_EVIDENCE"]) / "key.pem").write_text("-----BEGIN PRIVATE KEY-----\n")`+"\n", 0755)
@@ -446,6 +466,7 @@ func TestCleanupEvidenceSecretLeakMakesRunInconclusive(t *testing.T) {
 // A frame step's evidence verilex cannot read makes the run inconclusive as a leak does, and the
 // frame records which entry it could not scan.
 func TestUnreadableCleanupEvidenceMakesRunInconclusive(t *testing.T) {
+	t.Parallel()
 	otherUser(t)
 	root := product(t)
 	t.Cleanup(func() {
@@ -469,6 +490,7 @@ subprocess.run(["unshare", "--map-auto", "--map-root-user", "chown", "1:1", str(
 // A product error that echoes a token keeps the run inconclusive, and the token reaches none of
 // what verilex writes or prints: the output, the run record, the usage ledger or the evidence.
 func TestSecretInWordDetailIsRedactedEverywhere(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	token := "ghp_" + strings.Repeat("A", 36)
 	addWord(t, root, "store-glanced", `tok="ghp_$(printf 'A%.0s' $(seq 36))"`+"\n"+`printf '{"verdict": "fail", "preconditions_held": true, "detail": "auth failed for token %s"}\n' "$tok"`+"\nexit 1\n")
@@ -513,6 +535,7 @@ func noSecret(t *testing.T, root string, done output, secrets ...string) {
 // Redaction replaces only the secret in a file, a whole private key block included, and never
 // writes through a link to a file outside the evidence.
 func TestEvidenceRedactionKeepsTheRestOfEachFile(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	outside := filepath.Join(t.TempDir(), "outside.txt")
 	write(t, filepath.Join(root, ".verilex", "config.yaml"), "project: tally\nsecret_patterns: ['(?=PROBE-)']\n", 0644)
@@ -542,6 +565,7 @@ echo '{"verdict": "pass", "observation": "fine"}'
 // A word may leave a read-only directory in its evidence: verilex still redacts the secret
 // there, names the leak, and gives the directory its mode back.
 func TestEvidenceRedactionInReadOnlyDirectory(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	unlock(t, root)
 	addWord(t, root, "store-glanced", `mkdir "$VERILEX_EVIDENCE/ro"
@@ -566,6 +590,7 @@ echo '{"verdict": "pass", "observation": "fine"}'
 // A secret in the name of an evidence file or directory is redacted from the name too, so the
 // cause verilex prints and records holds none.
 func TestSecretInEvidenceNameIsRedacted(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	token := "ghp_" + strings.Repeat("A", 36)
 	addWord(t, root, "store-glanced", `tok="ghp_$(printf 'A%.0s' $(seq 36))"
@@ -588,6 +613,7 @@ echo '{"verdict": "pass", "observation": "fine"}'
 // A token the raw evidence hides behind a JSON escape is still a secret once decoded: the run is
 // inconclusive, never red, and neither form survives.
 func TestEscapedSecretInWordReportIsRedacted(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	token := "ghp_" + strings.Repeat("A", 36)
 	escaped := `ghp\u005f` + strings.Repeat("A", 36)
@@ -606,6 +632,7 @@ func TestEscapedSecretInWordReportIsRedacted(t *testing.T) {
 // A JSON-escaped token in the launch's instance ends the launch as a raw one does, and the
 // instance it launched is still torn down.
 func TestEscapedSecretInLaunchInstanceIsNotRecorded(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	path := filepath.Join(root, ".verilex", "frame", "launch")
 	launch := read(t, path)
@@ -625,6 +652,7 @@ func TestEscapedSecretInLaunchInstanceIsNotRecorded(t *testing.T) {
 // A link to a file outside the evidence that holds a secret becomes a file holding only
 // [redacted]: nothing else of the target, such as a secret no pattern knows, is copied in.
 func TestSymlinkedSecretFileIsNotCopiedIntoEvidence(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	outside := filepath.Join(t.TempDir(), "app.env")
 	addWord(t, root, "store-glanced", `printf 'GITHUB_TOKEN=ghp_%s\nDB_PASSWORD=hunter2\n' "$(printf 'A%.0s' $(seq 36))" > "$OUTSIDE"
@@ -643,6 +671,7 @@ echo '{"verdict": "pass", "observation": "fine"}'
 // A link whose target path names a secret is a leak too, and the link is replaced. A dangling
 // link and a link to a clean file are kept as they are, and the run stays green.
 func TestSymlinkTargetsInEvidence(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	token := "ghp_" + strings.Repeat("A", 36)
 	addWord(t, root, "store-glanced", `ln -s /nonexistent "$VERILEX_EVIDENCE/dangling"
@@ -886,8 +915,10 @@ echo '`+report+`'
 // A file or directory the word left without read permission is scanned all the same, and keeps
 // its mode: a clean one leaves the run green, and a secret inside one is redacted.
 func TestEvidenceWithoutReadPermissionIsScanned(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, content string }{{"clean", "fine"}, {"secret", "ghp_$(printf 'A%.0s' $(seq 36))"}} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			root := product(t)
 			unlock(t, root)
 			addWord(t, root, "store-glanced", `mkdir "$VERILEX_EVIDENCE/closed"
@@ -932,6 +963,7 @@ echo '{"verdict": "pass", "observation": "fine"}'
 // A JSON-escaped token in any field of the report, not only those verilex records, makes the
 // run inconclusive and leaves no form of it in the evidence.
 func TestEscapedSecretInAnyReportFieldIsRedacted(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	addWord(t, root, "store-glanced", `printf '{"verdict": "pass", "observation": "fine", "extra": "ghp\\u005f%s"}\n' "$(printf 'A%.0s' $(seq 36))"`+"\n")
 	done := verilex(t, root, nil, "run", "store-open | store-glanced")
@@ -946,6 +978,7 @@ func TestEscapedSecretInAnyReportFieldIsRedacted(t *testing.T) {
 // has no place in the file verilex can redact: the whole stdout of the word or the launch is
 // replaced, the run is inconclusive, and the launch's instance is not recorded.
 func TestSecretOnlyDecodingShowsReplacesWholeStdout(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	write(t, filepath.Join(root, ".verilex", "config.yaml"), "project: tally\nsecret_patterns: ['^hunter2$']\n", 0644)
 	addWord(t, root, "store-glanced", `echo '{"verdict": "pass", "observation": "fine", "extra": "hunter2"}'`+"\n")
@@ -978,6 +1011,7 @@ func TestSecretOnlyDecodingShowsReplacesWholeStdout(t *testing.T) {
 // value, a byte order mark or a cut-off key block, still makes the run inconclusive and leaves no
 // form of it in the evidence.
 func TestEscapedSecretInUndecodableReportIsRedacted(t *testing.T) {
+	t.Parallel()
 	for name, report := range map[string]string{
 		"duplicate-key":   `{"verdict": "pass", "observation": "fine", "extra": "ghp\\u005f%s", "extra": "clean"}`,
 		"second-value":    `{"verdict": "pass", "observation": "fine"}{"x": "ghp\\u005f%s"}`,
@@ -985,6 +1019,7 @@ func TestEscapedSecretInUndecodableReportIsRedacted(t *testing.T) {
 		"cut-key-block":   `{"verdict": "pass", "observation": "ghp\\u005f%s", "key": "-----BEGIN RSA PRIVATE KEY-----MIIabc"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			root := product(t)
 			addWord(t, root, "store-glanced", `printf '`+report+`\n' "$(printf 'A%.0s' $(seq 36))"`+"\n")
 			done := verilex(t, root, nil, "run", "--json", "store-open | store-glanced")
@@ -1000,6 +1035,7 @@ func TestEscapedSecretInUndecodableReportIsRedacted(t *testing.T) {
 // A JSON-escaped token in any evidence file, not only the report, makes the run inconclusive and
 // is redacted where it stands: the rest of the file, every other escape included, is kept.
 func TestEscapedSecretInEvidenceFileIsRedacted(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	addWord(t, root, "store-glanced", `printf '{"a": "token \\u0067hp_%s", "b": "ghp\\u005f%s\\u0041", "c": "\\\\u0067hp_%s", "d": "\\"\\\\\\/\\b\\f\\n\\r\\t\\ud83d\\ude00"}\n' "$(printf 'A%.0s' $(seq 36))" "$(printf 'A%.0s' $(seq 35))" "$(printf 'B%.0s' $(seq 36))" > "$VERILEX_EVIDENCE/log.json"
 echo '{"verdict": "pass", "observation": "fine"}'
@@ -1015,6 +1051,7 @@ echo '{"verdict": "pass", "observation": "fine"}'
 // Patterns run on evidence as JSON decoding shows it: each escape stands for its own character,
 // an escaped UTF-16 pair for one character, and a lone surrogate for U+FFFD.
 func TestPatternsMatchDecodedJSONEscapes(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	write(t, filepath.Join(root, ".verilex", "config.yaml"), `project: tally
 secret_patterns: ['Q"/\\\x08\x0c\n\r\t\u00e9\uFFFD.Q']
@@ -1035,6 +1072,7 @@ echo '{"verdict": "pass", "observation": "fine"}'
 // evidence and can be as large as the whole file system: a secret in a file the directory holds
 // leaves the run green. A secret in the link's target path is still found.
 func TestSymlinkToDirectoryIsNotFollowed(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	outside := t.TempDir()
 	write(t, filepath.Join(outside, "t.txt"), "ghp_"+strings.Repeat("A", 36)+"\n", 0644)
@@ -1053,6 +1091,7 @@ echo '{"verdict": "pass", "observation": "fine"}'
 
 // Two report keys that both redact to [redacted] keep both values in the recorded observation.
 func TestRedactedReportKeysKeepEveryValue(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	addWord(t, root, "store-glanced", `printf '{"verdict": "pass", "observation": {"ghp\\u005f%s": "first", "ghp\\u005f%s": "second"}}\n' "$(printf 'A%.0s' $(seq 36))" "$(printf 'B%.0s' $(seq 36))"`+"\n")
 	equal(t, verilex(t, root, nil, "run", "store-open | store-glanced").code, 2)
@@ -1068,6 +1107,7 @@ func TestRedactedReportKeysKeepEveryValue(t *testing.T) {
 
 // Raw secret keys keep every value too: verilex judges the report as the word wrote it.
 func TestRawSecretReportKeysKeepEveryValue(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	addWord(t, root, "store-glanced", `printf '{"verdict": "pass", "observation": {"ghp_%s": "first", "ghp_%s": "second"}}\n' "$(printf 'A%.0s' $(seq 36))" "$(printf 'B%.0s' $(seq 36))"`+"\n")
 	done := verilex(t, root, nil, "run", "--json", "store-open | store-glanced")
@@ -1080,6 +1120,7 @@ func TestRawSecretReportKeysKeepEveryValue(t *testing.T) {
 
 // A redacted name longer than a file name can be still ends the run: the marker alone names it.
 func TestLongRedactedEvidenceNameEnds(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	write(t, filepath.Join(root, ".verilex", "config.yaml"), "project: tally\nsecret_patterns: ['QZ']\n", 0644)
 	addWord(t, root, "store-glanced", `touch "$VERILEX_EVIDENCE/$(printf 'QZ%.0s' $(seq 100))"`+"\n"+`echo '{"verdict": "pass", "observation": "fine"}'`+"\n")
@@ -1118,6 +1159,7 @@ func otherUser(t *testing.T) {
 // Evidence another user owns, as a container's root writes it, cannot be rewritten: the run still
 // ends inconclusive and names the leak, and no token reaches the output or the records.
 func TestSecretInEvidenceAnotherUserOwns(t *testing.T) {
+	t.Parallel()
 	otherUser(t)
 	root := product(t)
 	t.Cleanup(func() {
@@ -1147,6 +1189,7 @@ echo '{"verdict": "pass", "observation": "fine"}'
 // A secret name in a directory another user owns cannot be renamed: the run still ends
 // inconclusive and names the leak.
 func TestSecretNameInDirectoryAnotherUserOwns(t *testing.T) {
+	t.Parallel()
 	otherUser(t)
 	root := product(t)
 	t.Cleanup(func() {
@@ -1171,6 +1214,7 @@ echo '{"verdict": "pass", "observation": "fine"}'
 // directory, cannot be scanned: the run ends inconclusive and names it, and the rest of the
 // evidence is still scanned and redacted.
 func TestUnreadableEvidenceAnotherUserOwns(t *testing.T) {
+	t.Parallel()
 	otherUser(t)
 	foreign := `unshare --map-auto --map-root-user chown -R 1:1 "$VERILEX_EVIDENCE/k" "$VERILEX_EVIDENCE/d"
 echo '{"verdict": "pass", "observation": "fine"}'
@@ -1192,6 +1236,7 @@ echo "ghp_$(printf 'A%.0s' $(seq 36))" > "$VERILEX_EVIDENCE/t.txt"
 `, "secret pattern in evidence t.txt"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			root := product(t)
 			t.Cleanup(func() {
 				exec.Command("unshare", "--map-auto", "--map-root-user", "rm", "-rf", filepath.Join(filepath.Dir(root), "state")).Run()
@@ -1214,6 +1259,7 @@ echo "ghp_$(printf 'A%.0s' $(seq 36))" > "$VERILEX_EVIDENCE/t.txt"
 }
 
 func TestWordFailureWithoutDetailDoesNotFormatNone(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	addWord(t, root, "store-flaked", `echo '{"verdict": "fail", "preconditions_held": true}'`+"\nexit 1\n")
 	done := verilex(t, root, nil, "run", "store-open | store-flaked")
@@ -1228,6 +1274,7 @@ func TestWordFailureWithoutDetailDoesNotFormatNone(t *testing.T) {
 }
 
 func TestManagementCommandsWorkWithMalformedWordDictionary(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	dir := filepath.Join(root, ".verilex", "words", "broken")
 	if err := os.Mkdir(dir, 0755); err != nil {
@@ -1243,6 +1290,7 @@ func TestManagementCommandsWorkWithMalformedWordDictionary(t *testing.T) {
 }
 
 func TestSyntaxAndMetadataValidationErrorsRefused(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	done := verilex(t, root, nil, "run", `store-open | "item-stored`)
 	equal(t, done.code, 2)
@@ -1263,6 +1311,7 @@ func TestSyntaxAndMetadataValidationErrorsRefused(t *testing.T) {
 }
 
 func TestWordsJSONAndProjectDiscovery(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	done := verilex(t, root, nil, "words")
 	equal(t, done.code, 0)
@@ -1284,6 +1333,7 @@ func TestWordsJSONAndProjectDiscovery(t *testing.T) {
 }
 
 func TestTimeoutIsInconclusiveAndCleansUp(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	addWord(t, root, "store-waited", "sleep 10\n")
 	path := filepath.Join(root, ".verilex", "words", "store-waited", "word.md")
@@ -1299,7 +1349,9 @@ func TestTimeoutIsInconclusiveAndCleansUp(t *testing.T) {
 }
 
 func TestLegacyYAMLAndProjectRegexContracts(t *testing.T) {
+	t.Parallel()
 	t.Run("duplicate keys retain last value", func(t *testing.T) {
+		t.Parallel()
 		root := product(t)
 		write(t, filepath.Join(root, ".verilex", "config.yaml"), "project: ignored\nproject: tally\n", 0644)
 		done := verilex(t, root, nil, "run", "store-open", "--json")
@@ -1309,6 +1361,7 @@ func TestLegacyYAMLAndProjectRegexContracts(t *testing.T) {
 		equal(t, *record.Verdict, "green")
 	})
 	t.Run("YAML 1.1 booleans are not list strings", func(t *testing.T) {
+		t.Parallel()
 		root := product(t)
 		path := filepath.Join(root, ".verilex", "words", "store-open", "word.md")
 		write(t, path, strings.Replace(read(t, path), "entry: cli", "entry: cli\nrequires: [on]", 1), 0644)
@@ -1317,6 +1370,7 @@ func TestLegacyYAMLAndProjectRegexContracts(t *testing.T) {
 		contains(t, done.stderr, "'requires' must be a list of strings")
 	})
 	t.Run("lookbehind and named backreferences scan evidence", func(t *testing.T) {
+		t.Parallel()
 		root := product(t)
 		write(t, filepath.Join(root, ".verilex", "config.yaml"), "project: tally\nsecret_patterns: ['(?<=value: )(?P<key>[A-Z]+) (?P=key)']\n", 0644)
 		addWord(t, root, "store-glanced", `printf 'value: ABC ABC\n' > "$VERILEX_EVIDENCE/custom.txt"`+"\n"+`echo '{"verdict": "pass", "observation": "fine"}'`+"\n")

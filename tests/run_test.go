@@ -32,7 +32,8 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	binary = filepath.Join(dir, "verilex")
-	cmd := exec.Command("go", "build", "-o", binary, "../cmd/verilex")
+	// The verilexfaults tag lets a test fail a record save, as a full disk would (see failingSave).
+	cmd := exec.Command("go", "build", "-tags", "verilexfaults", "-o", binary, "../cmd/verilex")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		os.RemoveAll(dir)
 		fmt.Fprintln(os.Stderr, string(out), err)
@@ -752,10 +753,10 @@ echo '{"verdict": "fail", "observation": "real", "preconditions_held": true}'
 				t.Fatal(err)
 			}
 			equal(t, len(stores), 0)
-			reason := "run directory was replaced by a link; cleanup evidence in " + record.Dir + ".cleanup-"
+			reason := "run directory was replaced or removed; cleanup evidence in " + record.Dir + ".cleanup-"
 			contains(t, *record.Reason, reason)
 			contains(t, done.stderr, reason)
-			folder := strings.TrimPrefix(*record.Reason, "run directory was replaced by a link; cleanup evidence in ")
+			folder := strings.TrimPrefix(*record.Reason, "run directory was replaced or removed; cleanup evidence in ")
 			equal(t, read(t, filepath.Join(folder, "frame-cleanup", "exit")), "0\n")
 			equal(t, read(t, filepath.Join(evidence, "exit")), "sentinel\n")
 			equal(t, read(t, filepath.Join(evidence, "stdout")), stdout)
@@ -766,7 +767,7 @@ echo '{"verdict": "fail", "observation": "real", "preconditions_held": true}'
 			contains(t, listed.stderr, "permission denied")
 			cleaned := verilex(t, root, nil, "cleanup", record.Run)
 			equal(t, cleaned.code, 2)
-			contains(t, cleaned.stderr, "is not a run of tally")
+			contains(t, cleaned.stderr, record.Run+": run directory "+record.Dir+" is a link, and verilex does not follow it")
 			entries, err := os.ReadDir(outside)
 			if err != nil {
 				t.Fatal(err)
@@ -804,7 +805,7 @@ echo '{"verdict": "pass", "observation": "fine"}'
 	}
 	equal(t, *record.Verdict, "inconclusive")
 	equal(t, record.Cleanup, "done")
-	reason := "run directory was replaced by a link; cleanup evidence in " + record.Dir + ".cleanup-"
+	reason := "run directory was replaced or removed; cleanup evidence in " + record.Dir + ".cleanup-"
 	contains(t, *record.Reason, reason)
 	contains(t, done.stderr, reason)
 	stores, err := os.ReadDir(filepath.Join(filepath.Dir(root), "stores"))
@@ -812,7 +813,7 @@ echo '{"verdict": "pass", "observation": "fine"}'
 		t.Fatal(err)
 	}
 	equal(t, len(stores), 0)
-	folder := strings.TrimPrefix(*record.Reason, "run directory was replaced by a link; cleanup evidence in ")
+	folder := strings.TrimPrefix(*record.Reason, "run directory was replaced or removed; cleanup evidence in ")
 	cleanupLog := read(t, filepath.Join(folder, "frame-cleanup", "stdout"))
 	if strings.Contains(cleanupLog, "ghp_") || !strings.Contains(cleanupLog, "[redacted]") {
 		t.Fatalf("cleanup evidence kept the secret: %q", cleanupLog)

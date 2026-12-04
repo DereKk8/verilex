@@ -461,15 +461,8 @@ func TestRetriedCleanupAfterKillKeepsLateSecret(t *testing.T) {
 func TestRetriedCleanupAfterSaveErrorKeepsLateSecret(t *testing.T) {
 	root := product(t)
 	env, kept, continued := lateSecretInKeptLaunch(t, root)
-	blocker := filepath.Join(recordOf(t, root, kept).Dir, "run.json.tmp")
-	if err := os.Mkdir(blocker, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if failed := verilex(t, root, env, "cleanup", continued); failed.code != 2 || !strings.Contains(failed.stderr, "run.json.tmp") {
+	if failed := verilex(t, root, failingSave(t, env, recordOf(t, root, kept).Dir), "cleanup", continued); failed.code != 2 || !strings.Contains(failed.stderr, injectedSaveFault) {
 		t.Fatalf("cleanup did not fail on the kept run's record: %+v", failed)
-	}
-	if err := os.Remove(blocker); err != nil {
-		t.Fatal(err)
 	}
 	redactedOnly(t, root, kept)
 	retriedCleanupIsInconclusive(t, root, env, kept, continued)
@@ -505,15 +498,10 @@ func TestRetriedCleanupAfterScanErrorKeepsLateSecret(t *testing.T) {
 func TestRetriedCleanupAfterSaveErrorOnContinuedRunFindsLateSecret(t *testing.T) {
 	root := product(t)
 	env, kept, continued := lateSecretInKeptLaunch(t, root)
-	blocker := filepath.Join(recordOf(t, root, continued).Dir, "run.json.tmp")
-	write(t, blocker, "", 0o400)
-	failed := verilex(t, root, env, "cleanup", continued)
+	failed := verilex(t, root, failingSave(t, env, recordOf(t, root, continued).Dir), "cleanup", continued)
 	equal(t, failed.code, 2)
-	contains(t, failed.stderr, "run.json.tmp: permission denied")
+	contains(t, failed.stderr, injectedSaveFault)
 	contains(t, read(t, keptLaunchLog(t, root, kept)), "ghp_")
-	if err := os.Remove(blocker); err != nil {
-		t.Fatal(err)
-	}
 	retriedCleanupIsInconclusive(t, root, env, kept, continued)
 }
 
@@ -525,15 +513,8 @@ func TestCleanupOfRunContinuingAnInterruptedCleanupKeepsLateSecret(t *testing.T)
 	env, kept, continued := lateSecretInKeptLaunch(t, root)
 	owner := filepath.Join(storeOf(root, kept), "owner")
 	write(t, owner, "someone else\n", 0o600)
-	blocker := filepath.Join(recordOf(t, root, kept).Dir, "run.json.tmp")
-	if err := os.Mkdir(blocker, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if failed := verilex(t, root, env, "cleanup", continued); failed.code != 2 || !strings.Contains(failed.stderr, "run.json.tmp") {
+	if failed := verilex(t, root, failingSave(t, env, recordOf(t, root, kept).Dir), "cleanup", continued); failed.code != 2 || !strings.Contains(failed.stderr, injectedSaveFault) {
 		t.Fatalf("cleanup did not fail on the kept run's record: %+v", failed)
-	}
-	if err := os.Remove(blocker); err != nil {
-		t.Fatal(err)
 	}
 	write(t, owner, kept+"\n", 0o600)
 	redactedOnly(t, root, kept)
@@ -864,15 +845,8 @@ func TestCleanupReportsNewLateLeakOnAlreadyInconclusiveRun(t *testing.T) {
 func TestRetriedCleanupReportsSecondLeakFoundOnRetry(t *testing.T) {
 	root := product(t)
 	env, kept, continued := lateSecretInKeptLaunch(t, root)
-	blocker := filepath.Join(recordOf(t, root, kept).Dir, "run.json.tmp")
-	if err := os.Mkdir(blocker, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if failed := verilex(t, root, env, "cleanup", continued); failed.code != 2 || !strings.Contains(failed.stderr, "run.json.tmp") {
+	if failed := verilex(t, root, failingSave(t, env, recordOf(t, root, kept).Dir), "cleanup", continued); failed.code != 2 || !strings.Contains(failed.stderr, injectedSaveFault) {
 		t.Fatalf("cleanup did not fail on the kept run's record: %+v", failed)
-	}
-	if err := os.Remove(blocker); err != nil {
-		t.Fatal(err)
 	}
 	redactedOnly(t, root, kept)
 	secondLog := filepath.Join(recordOf(t, root, kept).Frame[0].Evidence, "second.log")
@@ -898,16 +872,11 @@ func TestRetriedCleanupHoldsRenamedSecretAndReplacedLink(t *testing.T) {
 		secretName := "late-ghp_" + strings.Repeat("A", 36) + ".log"
 		secretPath := filepath.Join(launchDir, secretName)
 		write(t, secretPath, "clean\n", 0o600)
-		blocker := filepath.Join(recordOf(t, root, continued).Dir, "run.json.tmp")
-		write(t, blocker, "", 0o400)
-		failed := verilex(t, root, nil, "cleanup", continued)
+		failed := verilex(t, root, failingSave(t, nil, recordOf(t, root, continued).Dir), "cleanup", continued)
 		equal(t, failed.code, 2)
-		contains(t, failed.stderr, "run.json.tmp: permission denied")
+		contains(t, failed.stderr, injectedSaveFault)
 		if _, err := os.Lstat(secretPath); err != nil {
 			t.Fatalf("file was renamed although the hold failed: %v", err)
-		}
-		if err := os.Remove(blocker); err != nil {
-			t.Fatal(err)
 		}
 		done := verilex(t, root, nil, "cleanup", continued)
 		equal(t, done, output{2, "cleanup: done; " + continued + " is now inconclusive: secret pattern in evidence late-[redacted].log\n", ""})
@@ -928,16 +897,11 @@ func TestRetriedCleanupHoldsRenamedSecretAndReplacedLink(t *testing.T) {
 		if err := os.Symlink(secretTarget, link); err != nil {
 			t.Fatal(err)
 		}
-		blocker := filepath.Join(recordOf(t, root, continued).Dir, "run.json.tmp")
-		write(t, blocker, "", 0o400)
-		failed := verilex(t, root, nil, "cleanup", continued)
+		failed := verilex(t, root, failingSave(t, nil, recordOf(t, root, continued).Dir), "cleanup", continued)
 		equal(t, failed.code, 2)
-		contains(t, failed.stderr, "run.json.tmp: permission denied")
+		contains(t, failed.stderr, injectedSaveFault)
 		if target, err := os.Readlink(link); err != nil || target != secretTarget {
 			t.Fatalf("symlink changed although the hold failed: target=%q err=%v", target, err)
-		}
-		if err := os.Remove(blocker); err != nil {
-			t.Fatal(err)
 		}
 		done := verilex(t, root, nil, "cleanup", continued)
 		equal(t, done, output{2, "cleanup: done; " + continued + " is now inconclusive: secret pattern in evidence late-link\n", ""})
@@ -1114,4 +1078,18 @@ func TestRetriedCleanupAfterOlderCleanupOnFailedFrame(t *testing.T) {
 			t.Fatalf("retry did not end inconclusive:\n%s", runs)
 		}
 	})
+}
+
+// injectedSaveFault is the error the test build of verilex gives for a save failingSave blocks.
+const injectedSaveFault = "run.json: injected save fault"
+
+// failingSave is env with every record save into dir failing, as on a full disk: no entry a word
+// or a test can plant makes a save fail, so the test build of verilex (see TestMain) fails it.
+func failingSave(t *testing.T, env map[string]string, dir string) map[string]string {
+	t.Helper()
+	failing := map[string]string{"VERILEX_FAULT_SAVE": dir}
+	for key, value := range env {
+		failing[key] = value
+	}
+	return failing
 }

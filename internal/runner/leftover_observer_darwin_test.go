@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"encoding/binary"
 	"os/exec"
 	"slices"
 	"testing"
@@ -9,6 +10,34 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func TestCarriesMatchesOnlyExactEnvEntries(t *testing.T) {
+	build := func(argc uint32, body string) []byte {
+		buf := make([]byte, 4+len(body))
+		binary.NativeEndian.PutUint32(buf[:4], argc)
+		copy(buf[4:], body)
+		return buf
+	}
+	marker := []byte("VERILEX_RUN=run-1")
+	for _, tc := range []struct {
+		name string
+		args []byte
+		want bool
+	}{
+		{"env entry", build(2, "/bin/sh\x00\x00sh\x00-c\x00PATH=/bin\x00VERILEX_RUN=run-1\x00HOME=/tmp\x00"), true},
+		{"last env entry without trailing NUL", build(1, "/bin/sh\x00sh\x00VERILEX_RUN=run-1"), true},
+		{"argument only", build(2, "/bin/sh\x00sh\x00VERILEX_RUN=run-1\x00PATH=/bin\x00"), false},
+		{"prefix mismatch", build(1, "/bin/sh\x00sh\x00VERILEX_RUN=run-10\x00"), false},
+		{"suffix mismatch", build(1, "/bin/sh\x00sh\x00OTHER_VERILEX_RUN=run-1\x00"), false},
+		{"truncated", []byte{1, 0}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := carries(tc.args, marker); got != tc.want {
+				t.Fatalf("carries(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
 
 // A process of this user that names the marker as an argument, as `pgrep -f VERILEX_RUN=<id>`
 // does while it watches a run, does not carry the marker in its environment, so it is not the

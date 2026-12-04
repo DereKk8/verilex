@@ -12,8 +12,10 @@ import (
 
 // A closed terminal sends SIGHUP twice; the launcher still leaves no run directory behind.
 func TestHangupTwiceLeavesNoRunDirectory(t *testing.T) {
+	t.Parallel()
 	for _, sig := range []syscall.Signal{syscall.SIGHUP} {
 		t.Run(sig.String(), func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			fake := writeFake(t, dir, fakeFiles{run: claimRun("green", "r1", []string{"store-opened"}, nil), ticket: ticketJSON("stub", "stub")})
 			brain := writeBrain(t, dir, holdBrain+"verilex run --json --named store-opened\n")

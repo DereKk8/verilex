@@ -57,6 +57,7 @@ func ranLive(t *testing.T, record runner.Record) {
 
 // Rule: three verdicts, each with its own exit code; environment trouble is never red.
 func TestThreeVerdictsAndExitCodes(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		env     map[string]string
@@ -69,6 +70,7 @@ func TestThreeVerdictsAndExitCodes(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			done, record := runJSON(t, product(t), c.env, chain)
 			equal(t, done.code, c.code)
 			equal(t, string(*record.Verdict), c.verdict)
@@ -82,6 +84,7 @@ func TestThreeVerdictsAndExitCodes(t *testing.T) {
 }
 
 func TestRunsRecordedWithLegacyLabelsReadAsThreeVerdicts(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	for id, label := range map[string]string{"1-a": "pass", "2-b": "fail", "3-c": "blocked", "4-d": "unverified"} {
 		dir := filepath.Join(filepath.Dir(root), "state", "tally", "runs", id)
@@ -96,7 +99,9 @@ func TestRunsRecordedWithLegacyLabelsReadAsThreeVerdicts(t *testing.T) {
 // Rule: quiet output. Verdict first, then only steps that are not green, each with one cause
 // line and its evidence path; green steps are only counted.
 func TestQuietOutputShowsVerdictThenFailuresOnly(t *testing.T) {
+	t.Parallel()
 	t.Run("red", func(t *testing.T) {
+		t.Parallel()
 		root := product(t)
 		done := verilex(t, root, map[string]string{"TALLY_DEFECT": "drop-adds"}, "run", chain)
 		record := lastRun(t, root)
@@ -107,6 +112,7 @@ func TestQuietOutputShowsVerdictThenFailuresOnly(t *testing.T) {
 		equal(t, done.stderr, "")
 	})
 	t.Run("inconclusive word", func(t *testing.T) {
+		t.Parallel()
 		root := product(t)
 		done := verilex(t, root, map[string]string{"TALLY_SIMULATE_LOCK": "1"}, "run", chain)
 		record := lastRun(t, root)
@@ -116,6 +122,7 @@ func TestQuietOutputShowsVerdictThenFailuresOnly(t *testing.T) {
 			"    verify skill: verify-tally/features/store.md#store-open\n")
 	})
 	t.Run("inconclusive frame", func(t *testing.T) {
+		t.Parallel()
 		root := product(t)
 		other := filepath.Join(t.TempDir(), "dev-store")
 		if err := os.Mkdir(other, 0755); err != nil {
@@ -128,6 +135,7 @@ func TestQuietOutputShowsVerdictThenFailuresOnly(t *testing.T) {
 			"    evidence: "+record.Frame[1].Evidence+"\n")
 	})
 	t.Run("cause without a failing step", func(t *testing.T) {
+		t.Parallel()
 		root := product(t)
 		write(t, filepath.Join(root, ".verilex", "frame", "launch"), "#!/bin/sh\necho launched\n", 0755)
 		done := verilex(t, root, nil, "run", chain)
@@ -137,12 +145,14 @@ func TestQuietOutputShowsVerdictThenFailuresOnly(t *testing.T) {
 			"  cause: launch printed no JSON object with an 'instance'\n")
 	})
 	t.Run("multi-line causes stay on one line", func(t *testing.T) {
+		t.Parallel()
 		root := product(t)
 		addWord(t, root, "store-glanced", `printf '%s\n' '{"verdict": "fail", "preconditions_held": true, "detail": "first\nsecond"}'`+"\nexit 1\n")
 		done := verilex(t, root, nil, "run", "store-open | store-glanced")
 		contains(t, done.stdout, "  red  store-glanced: first second\n")
 	})
 	t.Run("kept instance names its cleanup", func(t *testing.T) {
+		t.Parallel()
 		root := product(t)
 		done := verilex(t, root, nil, "run", "store-open", "--keep")
 		id := lastRun(t, root).Run
@@ -150,6 +160,7 @@ func TestQuietOutputShowsVerdictThenFailuresOnly(t *testing.T) {
 		verilex(t, root, nil, "cleanup", id)
 	})
 	t.Run("json stays complete", func(t *testing.T) {
+		t.Parallel()
 		root := product(t)
 		_, record := runJSON(t, root, nil, chain)
 		equal(t, frames(record), []string{"launch", "doctor", "cleanup"})
@@ -166,6 +177,7 @@ func TestQuietOutputShowsVerdictThenFailuresOnly(t *testing.T) {
 
 // Rule: a word is skipped only when every stamp component matches a recorded green result.
 func TestUnchangedChainIsSkippedCitingThePastRun(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	first := green(t, root, nil, chain)
 	ranLive(t, first)
@@ -197,6 +209,7 @@ func TestUnchangedChainIsSkippedCitingThePastRun(t *testing.T) {
 
 // A false skip is the worst defect: every change that can alter a result forces a live re-run.
 func TestAnyChangedStampComponentForcesRerun(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		change func(t *testing.T, root string) map[string]string
@@ -267,6 +280,7 @@ func TestAnyChangedStampComponentForcesRerun(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			root := curated(t)
 			first := green(t, root, nil, chain)
 			env := c.change(t, root)
@@ -283,6 +297,7 @@ func TestAnyChangedStampComponentForcesRerun(t *testing.T) {
 }
 
 func TestPlantedDefectAfterGreenRunIsNeverSkipped(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	green(t, root, nil, chain)
 	done, record := runJSON(t, root, map[string]string{"TALLY_DEFECT": "drop-adds"}, chain)
@@ -305,6 +320,7 @@ func TestPlantedDefectAfterGreenRunIsNeverSkipped(t *testing.T) {
 // Neither drift nor a stamp reads interpreter caches, so a word never runs one from its tree: a
 // planted cache that passes every check cannot turn a defect green.
 func TestPlantedInterpreterCacheNeverRuns(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	words := filepath.Join(root, ".verilex", "words")
 	helper := read(t, filepath.Join(words, "tally_word.py"))
@@ -335,7 +351,9 @@ py_compile.compile(sys.argv[1], cfile=cache, doraise=True, invalidation_mode=py_
 }
 
 func TestUpstreamRerunForcesDependentRerun(t *testing.T) {
+	t.Parallel()
 	t.Run("upstream stamp changed", func(t *testing.T) {
+		t.Parallel()
 		root := curated(t)
 		first := green(t, root, nil, chain)
 		// Re-prove only the first two words under a changed script; item-listed keeps its old record.
@@ -351,6 +369,7 @@ func TestUpstreamRerunForcesDependentRerun(t *testing.T) {
 		}
 	})
 	t.Run("upstream re-runs with an unchanged stamp", func(t *testing.T) {
+		t.Parallel()
 		root := product(t)
 		first := green(t, root, nil, chain)
 		if err := os.RemoveAll(passFor(t, ledgerDir(root), "store-open").evidence()); err != nil {
@@ -364,7 +383,9 @@ func TestUpstreamRerunForcesDependentRerun(t *testing.T) {
 }
 
 func TestUnclearFootprintIsNeverSkipped(t *testing.T) {
+	t.Parallel()
 	t.Run("word declares no inputs", func(t *testing.T) {
+		t.Parallel()
 		root := curated(t)
 		addWord(t, root, "store-glanced", `echo '{"verdict": "pass", "observation": "fine"}'`+"\n")
 		green(t, root, nil, "store-open | store-glanced")
@@ -373,6 +394,7 @@ func TestUnclearFootprintIsNeverSkipped(t *testing.T) {
 		ranLive(t, record)
 	})
 	t.Run("word declares an empty inputs list", func(t *testing.T) {
+		t.Parallel()
 		root := curated(t)
 		addWord(t, root, "store-glanced", `echo '{"verdict": "pass", "observation": "fine"}'`+"\n")
 		path := filepath.Join(root, ".verilex", "words", "store-glanced", "word.md")
@@ -386,6 +408,7 @@ func TestUnclearFootprintIsNeverSkipped(t *testing.T) {
 		}
 	})
 	t.Run("declared input is missing", func(t *testing.T) {
+		t.Parallel()
 		root := product(t)
 		path := filepath.Join(root, ".verilex", "words", "store-open", "word.md")
 		write(t, path, strings.Replace(read(t, path), "inputs: [bin/tally]", "inputs: [bin/tally, bin/missing]", 1), 0644)
@@ -395,6 +418,7 @@ func TestUnclearFootprintIsNeverSkipped(t *testing.T) {
 		ranLive(t, record)
 	})
 	t.Run("input changes while the word runs", func(t *testing.T) {
+		t.Parallel()
 		root := curated(t)
 		write(t, filepath.Join(root, "counter"), "0\n", 0644)
 		addWord(t, root, "store-counted", `echo 1 >> "$VERILEX_PROJECT_ROOT/counter"`+"\n"+`echo '{"verdict": "pass", "observation": "counted"}'`+"\n")
@@ -405,6 +429,7 @@ func TestUnclearFootprintIsNeverSkipped(t *testing.T) {
 		equal(t, record.Rerun, "store-counted: no green result on record")
 	})
 	t.Run("inconclusive run proves nothing", func(t *testing.T) {
+		t.Parallel()
 		root := product(t)
 		path := filepath.Join(root, ".verilex", "frame", "cleanup")
 		appendTo(t, path, "\nif os.environ.get(\"LEAK\"):\n    (Path(os.environ[\"VERILEX_EVIDENCE\"]) / \"key.pem\").write_text(\"-----BEGIN PRIVATE KEY-----\\n\")\n")
@@ -417,6 +442,7 @@ func TestUnclearFootprintIsNeverSkipped(t *testing.T) {
 }
 
 func TestFreshAndKeepAlwaysRunLive(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	green(t, root, nil, chain)
 	fresh := green(t, root, nil, chain, "--fresh")

@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "summary": "Normalize file permission digests to Git's owner-execute rule, keep exact legacy full-mode admissions valid across upgrades, and resolve relative --changed paths from the project root.",
+  "files": [
+    {
+      "path": "internal/fingerprint/fingerprint.go",
+      "summary": "Normalize recorded permissions to Git modes and provide an exact full-mode legacy binding digest helper.",
+      "annotations": [
+        {
+          "newRange": [60, 69],
+          "summary": "Part.LegacyDigest recomputes the pre-normalization full-mode binding digest for exact-match upgrade checks.",
+          "rationale": "Commit 70424d426ec0 wrote full permission bits into frame and shared binding digests, so group-writable checkouts would drift after upgrade if only RecordedPerm were accepted. Verified by TestLegacyGroupWritableAdmissionSurvivesUpgrade and scripts/ci; setuid, setgid, and sticky bits remain out of scope.",
+          "author": "pilot/55-checkout-paths-v2"
+        },
+        {
+          "newRange": [167, 181],
+          "summary": "RecordedPerm maps directories to 0755 and regular files to 0755 or 0644 from the owner execute bit.",
+          "rationale": "Git stores only the owner execute bit for regular files and no directory mode, so hashing umask bits caused false drift on group-writable checkouts. Verified by TestGroupWritableCheckoutKeepsDigestsAndSkips, TestUntrackedPermissionBitsKeepDigestsAndSkip, and verify-verilex check.md scenarios; special mode bits stay out of scope.",
+          "author": "pilot/55-checkout-paths-v2"
+        }
+      ]
+    },
+    {
+      "path": "internal/lifecycle/lifecycle.go",
+      "summary": "Accept exact legacy full-mode word and binding digests while rejecting content-only digests and any real byte or mode change.",
+      "annotations": [
+        {
+          "newRange": [270, 276],
+          "summary": "Status.bindingDrift falls back to Part.LegacyDigest only when the normalized binding digest does not match.",
+          "rationale": "Because an exact full-mode digest match proves every byte and mode bit equals the judged state, upgraded group-writable checkouts stay admitted without false greens while any byte or mode edit drifts. Verified by TestLegacyGroupWritableAdmissionSurvivesUpgrade and verify-verilex; canonicalizing a legacy group-writable checkout still drifts until re-onboarded.",
+          "author": "pilot/55-checkout-paths-v2"
+        },
+        {
+          "newRange": [352, 363],
+          "summary": "wordMatches accepts either the normalized WordDigest or an exact legacy full-mode digest for Curated and filesDrift.",
+          "rationale": "Both Curated and filesDrift must agree on legacy admissions so index active claims and check drift stay consistent after upgrade, while contents-only records stay drift-suspect. Verified by TestLegacyGroupWritableAdmissionSurvivesUpgrade and TestRecordWithoutPermissionDigestIsDriftSuspect; unverified on Windows permissions.",
+          "author": "pilot/55-checkout-paths-v2"
+        }
+      ]
+    },
+    {
+      "path": "internal/index/changed.go",
+      "summary": "Resolve relative --changed paths against the project root instead of the caller working directory.",
+      "annotations": [
+        {
+          "newRange": [120, 125],
+          "summary": "resolve joins relative change paths onto the project root while leaving absolute paths unchanged.",
+          "rationale": "Running verilex --project <root> --changed <rel> from another directory previously resolved against cwd and missed every claim, so anchoring relative paths at p.Root aligns index, plan, and run. Verified by TestRelativeChangedPathResolvesAgainstProject and verify-verilex plan.md; symlinks outside root keep existing EvalSymlinks behavior.",
+          "author": "pilot/55-checkout-paths-v2"
+        }
+      ]
+    },
+    {
+      "path": "tests/checkout_paths_test.go",
+      "summary": "Add end-to-end CLI regressions for Git-mode permissions, project-relative --changed paths, and upgrading legacy group-writable admissions.",
+      "annotations": [
+        {
+          "newRange": [1, 396],
+          "summary": "Checkout path and upgrade tests drive compiled old and new verilex binaries across drift, skip, and changed-path flows.",
+          "rationale": "legacyPermissionBinary archives origin/main 70424d426ec0 and strips GOFLAGS and GOCOVERDIR so scripts/ci coverage never mixes covmeta across commits, proving real legacy admissions survive upgrade and detect byte or mode drift. Verified by failing on 4521c93 and d591304 and passing full scripts/ci on e57846f; macOS CI runs after push.",
+          "author": "pilot/55-checkout-paths-v2"
+        }
+      ]
+    }
+  ]
+}

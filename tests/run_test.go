@@ -660,6 +660,73 @@ echo '{"verdict": "pass", "observation": "fine"}'
 	contains(t, done.stdout, "green: 2 green")
 }
 
+// failingReads are files a word can link into its evidence that open but fail on read, without
+// privilege, with the error each read gives.
+var failingReads = map[string]string{
+	"/proc/self/mem":          "input/output error",
+	"/sys/class/net/lo/speed": "invalid argument",
+}
+
+// failingRead skips the test when target is missing, or reads on this host.
+func failingRead(t *testing.T, target string) {
+	t.Helper()
+	if _, err := os.ReadFile(target); err == nil || os.IsNotExist(err) {
+		t.Skipf("%s does not fail on read here: %v", target, err)
+	}
+}
+
+// An evidence entry verilex cannot read, here a link to a file that opens but fails on read,
+// never stops the scan: a secret in a later file is still redacted, and an entry that holds the
+// only cause names itself with its error (issue #177, ZT S5).
+func TestEvidenceEntryThatFailsOnReadIsNamedAndTheScanGoesOn(t *testing.T) {
+	t.Parallel()
+	for target, failure := range failingReads {
+		t.Run(filepath.Base(target), func(t *testing.T) {
+			t.Parallel()
+			failingRead(t, target)
+			root := product(t)
+			addWord(t, root, "store-glanced", `ln -s `+target+` "$VERILEX_EVIDENCE/a-link"
+printf 'ghp_%s\n' "$(printf 'a%.0s' $(seq 36))" > "$VERILEX_EVIDENCE/z.log"
+echo '{"verdict": "pass", "observation": "fine"}'
+`)
+			done := verilex(t, root, nil, "run", "store-open | store-glanced")
+			contains(t, done.stdout, "  inconclusive  store-glanced: secret pattern in evidence z.log\n")
+			equal(t, done.code, 2)
+			record := lastRun(t, root)
+			equal(t, read(t, filepath.Join(record.Words[1].Evidence, "z.log")), "[redacted]\n")
+			equal(t, record.Words[1].Reason, any("secret pattern in evidence z.log"))
+
+			root = product(t)
+			addWord(t, root, "store-glanced", `ln -s `+target+` "$VERILEX_EVIDENCE/a-link"
+echo '{"verdict": "pass", "observation": "fine"}'
+`)
+			done = verilex(t, root, nil, "run", "store-open | store-glanced")
+			contains(t, done.stdout, "  inconclusive  store-glanced: cannot scan evidence a-link: "+failure+"\n")
+			equal(t, done.code, 2)
+		})
+	}
+}
+
+// A kept run's frame evidence that gains such a link after the run is still scanned to the end by
+// `verilex cleanup`, which redacts the secret after it and ends the run inconclusive instead of
+// refusing on every retry (issue #177, ZT S5).
+func TestCleanupScansPastAFrameEntryThatFailsOnRead(t *testing.T) {
+	t.Parallel()
+	target := "/sys/class/net/lo/speed"
+	failingRead(t, target)
+	root := product(t)
+	equal(t, verilex(t, root, nil, "run", "--keep", "store-open").code, 0)
+	record := lastRun(t, root)
+	evidence := record.Frame[0].Evidence
+	if err := os.Symlink(target, filepath.Join(evidence, "a-link")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(evidence, "z.log"), "ghp_"+strings.Repeat("a", 36)+"\n", 0600)
+	done := verilex(t, root, nil, "cleanup", record.Run)
+	equal(t, done, output{2, "cleanup: done; " + record.Run + " is now inconclusive: secret pattern in evidence z.log\n", ""})
+	equal(t, read(t, filepath.Join(evidence, "z.log")), "[redacted]\n")
+}
+
 // A word may leave a read-only directory in its evidence: verilex still redacts the secret
 // there, names the leak, and gives the directory its mode back.
 func TestEvidenceRedactionInReadOnlyDirectory(t *testing.T) {

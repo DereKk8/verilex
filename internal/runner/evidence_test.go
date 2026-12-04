@@ -1,10 +1,13 @@
 package runner
 
 import (
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
@@ -199,4 +202,31 @@ func TestScanHoldsBeforeReplacingSecretLink(t *testing.T) {
 			t.Fatalf("content link changed although its leak was not held: target=%q err=%v", target, readErr)
 		}
 	})
+}
+
+// Any error that opening, listing, seeking or reading one evidence entry gives makes that entry
+// unread, so the scan names it and goes on; an error on anything else, such as the replacement
+// file a redaction writes or a hold, still stops the scan (issue #177, ZT S5).
+func TestUnreadableIsAnyErrorOnTheEntry(t *testing.T) {
+	entry := "/evidence/a-link"
+	for _, c := range []struct {
+		err     error
+		failure string
+		unread  bool
+	}{
+		{&fs.PathError{Op: "read", Path: entry, Err: syscall.EIO}, "input/output error", true},
+		{&fs.PathError{Op: "read", Path: entry, Err: syscall.EINVAL}, "invalid argument", true},
+		{&fs.PathError{Op: "seek", Path: entry, Err: syscall.ESPIPE}, "illegal seek", true},
+		{&fs.PathError{Op: "open", Path: entry, Err: syscall.ENXIO}, "no such device or address", true},
+		{&fs.PathError{Op: "open", Path: entry, Err: syscall.EACCES}, "", true},
+		{fmt.Errorf("scanning: %w", &fs.PathError{Op: "read", Path: entry, Err: syscall.EIO}), "input/output error", true},
+		{&fs.PathError{Op: "write", Path: "/evidence/.redacted-1", Err: syscall.ENOSPC}, "", false},
+		{holdError{&fs.PathError{Op: "open", Path: entry, Err: syscall.EIO}}, "", false},
+		{errors.New("regex timed out"), "", false},
+	} {
+		failure, unread := unreadable(c.err, entry)
+		if failure != c.failure || unread != c.unread {
+			t.Errorf("%v: got %q %v, want %q %v", c.err, failure, unread, c.failure, c.unread)
+		}
+	}
 }

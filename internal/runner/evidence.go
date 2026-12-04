@@ -18,8 +18,10 @@ import (
 type Scan struct {
 	// Leak is the first entry that held a secret.
 	Leak string `json:"leak,omitempty"`
-	// Unread is the first entry verilex could not read, such as a file another user owns.
-	Unread string `json:"unread,omitempty"`
+	// Unread is the first entry verilex could not read, such as a file another user owns, and
+	// Failure is why, when that was not a permission error.
+	Unread  string `json:"unread,omitempty"`
+	Failure string `json:"failure,omitempty"`
 	// Large is the first file too large for the project secret patterns, which Unchecked names.
 	Large     string `json:"large,omitempty"`
 	Unchecked string `json:"unchecked,omitempty"`
@@ -33,7 +35,11 @@ func (s Scan) Cause() string {
 		return "secret pattern in evidence " + s.Leak
 	}
 	if s.Unread != "" {
-		return "cannot scan evidence " + s.Unread + ": permission denied"
+		failure := s.Failure
+		if failure == "" {
+			failure = "permission denied"
+		}
+		return "cannot scan evidence " + s.Unread + ": " + failure
 	}
 	if s.Large != "" {
 		return fmt.Sprintf("cannot scan evidence %s for %s: over the %d MiB cap", s.Large, s.Unchecked, projectCap>>20)
@@ -153,11 +159,12 @@ func scan(dir string, patterns secrets, hold func(Scan) error) (found Scan, err 
 			}
 			err = visit(path, name, entry)
 		}
-		if !errors.Is(err, fs.ErrPermission) {
+		failure, unread := unreadable(err, path)
+		if !unread {
 			return err
 		}
 		if found.Unread == "" {
-			found.Unread = name
+			found.Unread, found.Failure = name, failure
 		}
 		if entry.IsDir() {
 			return fs.SkipDir
@@ -194,6 +201,21 @@ func scan(dir string, patterns secrets, hold func(Scan) error) (found Scan, err 
 		}
 	}
 	return found, nil
+}
+
+// unreadable reports whether err is the evidence entry at path refusing to be opened, listed,
+// sought or read, and why when that is not a permission error. The scan names such an entry and
+// goes on to every other one, because it cannot show the entry holds no secret, and a later entry
+// may hold one.
+func unreadable(err error, path string) (string, bool) {
+	if errors.Is(err, fs.ErrPermission) {
+		return "", true
+	}
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) && pathErr.Path == path {
+		return pathErr.Err.Error(), true
+	}
+	return "", false
 }
 
 // realDirectory checks the directory itself, never a link's target.
@@ -241,7 +263,9 @@ func (e holdError) Error() string { return e.err.Error() }
 // or content holds a secret: then it becomes a file holding only the marker, because the target
 // lies outside what the word wrote and none of it is copied into the evidence. A link verilex
 // cannot follow holds nothing it could read, and a link to a directory is not followed: its target
-// lies outside the evidence and can be of any size. It calls redacting before it changes the file.
+// lies outside the evidence and can be of any size. A link to a file that verilex finds but cannot
+// open or read is unread, as such a file in the evidence is. It calls redacting before it changes
+// the file.
 func scanFile(path string, entry fs.DirEntry, patterns secrets, redacting func() error) (leaked, large bool, err error) {
 	link := entry.Type()&fs.ModeSymlink != 0
 	if link {
@@ -270,10 +294,11 @@ func scanFile(path string, entry fs.DirEntry, patterns secrets, redacting func()
 		return err
 	}
 	if link {
-		if open() != nil {
-			return false, false, nil
-		}
-	} else if err = withBits(path, 0o400, open); err != nil {
+		err = open()
+	} else {
+		err = withBits(path, 0o400, open)
+	}
+	if err != nil {
 		return false, false, err
 	}
 	defer f.Close()

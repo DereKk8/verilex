@@ -700,6 +700,218 @@ echo '{"verdict": "pass", "observation": "fine"}'
 	noSecret(t, root, done, token)
 }
 
+// A word that replaces its evidence directory with a link cannot supply an outside report or
+// make verilex write or redact files outside the evidence.
+func TestEvidenceDirectoryLinkIsNotFollowed(t *testing.T) {
+	for _, c := range []struct{ name, observation string }{
+		{"pass-report", "outside"},
+		{"secret-report", "ghp_" + strings.Repeat("A", 36)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := product(t)
+			outside := t.TempDir()
+			stdout := `{"verdict": "pass", "observation": "` + c.observation + `"}` + "\n"
+			write(t, filepath.Join(outside, "exit"), "sentinel\n", 0600)
+			write(t, filepath.Join(outside, "stdout"), stdout, 0600)
+			addWord(t, root, "store-glanced", `mv "$VERILEX_EVIDENCE" "$VERILEX_EVIDENCE.gone"
+ln -s '`+outside+`' "$VERILEX_EVIDENCE"
+echo '{"verdict": "fail", "observation": "real", "preconditions_held": true}'
+`)
+			done := verilex(t, root, nil, "run", "store-open | store-glanced")
+			equal(t, done.code, 2)
+			record := lastRun(t, root)
+			equal(t, verdicts(record), []string{"green", "inconclusive"})
+			equal(t, record.Words[1].Reason, any("cannot scan evidence 02-store-glanced: permission denied"))
+			equal(t, record.Words[1].Observation, nil)
+			equal(t, read(t, filepath.Join(outside, "exit")), "sentinel\n")
+			equal(t, read(t, filepath.Join(outside, "stdout")), stdout)
+		})
+	}
+}
+
+// Swapping the run directory must not bypass the evidence-directory check or redirect later
+// frame steps, record writes or cache cleanup outside the run.
+func TestRunDirectoryLinkIsNotFollowed(t *testing.T) {
+	for _, c := range []struct {
+		name, observation string
+		keep              bool
+	}{
+		{"pass-report", "outside", false},
+		{"secret-report", "ghp_" + strings.Repeat("A", 36), false},
+		{"keep", "outside", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := product(t)
+			outside := t.TempDir()
+			evidence := filepath.Join(outside, "02-store-glanced")
+			if err := os.Mkdir(evidence, 0700); err != nil {
+				t.Fatal(err)
+			}
+			stdout := `{"verdict": "pass", "observation": "` + c.observation + `"}` + "\n"
+			write(t, filepath.Join(evidence, "exit"), "sentinel\n", 0600)
+			write(t, filepath.Join(evidence, "stdout"), stdout, 0600)
+			write(t, filepath.Join(outside, "run.json"), "sentinel\n", 0600)
+			if err := os.Mkdir(filepath.Join(outside, "pycache"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(outside, "pycache", "sentinel"), "keep\n", 0600)
+			addWord(t, root, "store-glanced", `run=$(dirname "$VERILEX_EVIDENCE")
+mv "$run" "$run.gone"
+ln -s "$OUTSIDE" "$run"
+echo '{"verdict": "fail", "observation": "real", "preconditions_held": true}'
+`)
+			args := []string{"run", "--json", "store-open | store-glanced"}
+			if c.keep {
+				args = append(args, "--keep")
+			}
+			done := verilex(t, root, map[string]string{"OUTSIDE": outside}, args...)
+			equal(t, done.code, 2)
+			var record runner.Record
+			if err := json.Unmarshal([]byte(done.stdout), &record); err != nil {
+				t.Fatal(err, done.stdout, done.stderr)
+			}
+			equal(t, *record.Verdict, "inconclusive")
+			equal(t, verdicts(record), []string{"green", "inconclusive"})
+			equal(t, record.Words[1].Reason, any("cannot scan evidence 02-store-glanced: permission denied"))
+			equal(t, record.Words[1].Observation, nil)
+			// The instance is torn down even with --keep, because no record is left to tear it down from.
+			equal(t, record.Cleanup, "done")
+			stores, err := os.ReadDir(filepath.Join(filepath.Dir(root), "stores"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			equal(t, len(stores), 0)
+			reason := "run directory was replaced by a link; cleanup evidence in " + record.Dir + ".cleanup-"
+			contains(t, *record.Reason, reason)
+			contains(t, done.stderr, reason)
+			folder := strings.TrimPrefix(*record.Reason, "run directory was replaced by a link; cleanup evidence in ")
+			equal(t, read(t, filepath.Join(folder, "frame-cleanup", "exit")), "0\n")
+			equal(t, read(t, filepath.Join(evidence, "exit")), "sentinel\n")
+			equal(t, read(t, filepath.Join(evidence, "stdout")), stdout)
+			equal(t, read(t, filepath.Join(outside, "run.json")), "sentinel\n")
+			equal(t, read(t, filepath.Join(outside, "pycache", "sentinel")), "keep\n")
+			listed := verilex(t, root, nil, "runs")
+			equal(t, listed.code, 2)
+			contains(t, listed.stderr, "permission denied")
+			cleaned := verilex(t, root, nil, "cleanup", record.Run)
+			equal(t, cleaned.code, 2)
+			contains(t, cleaned.stderr, "is not a run of tally")
+			entries, err := os.ReadDir(outside)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := []string{}
+			for _, entry := range entries {
+				names = append(names, entry.Name())
+			}
+			equal(t, names, []string{"02-store-glanced", "pycache", "run.json"})
+			cache, err := os.ReadDir(filepath.Join(outside, "pycache"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			equal(t, len(cache), 1)
+		})
+	}
+}
+
+// A cleanup frame step that prints a secret after a word replaced its run directory still tears
+// the instance down, keeps no secret in its own evidence, and names the replaced run directory.
+func TestRunDirectoryLinkWithCleanupSecret(t *testing.T) {
+	root := product(t)
+	outside := t.TempDir()
+	appendTo(t, filepath.Join(root, ".verilex", "frame", "cleanup"), "print(\"ghp_\" + \"A\" * 36)\n")
+	addWord(t, root, "store-glanced", `run=$(dirname "$VERILEX_EVIDENCE")
+mv "$run" "$run.gone"
+ln -s "$OUTSIDE" "$run"
+echo '{"verdict": "pass", "observation": "fine"}'
+`)
+	done := verilex(t, root, map[string]string{"OUTSIDE": outside}, "run", "--json", "store-open | store-glanced")
+	equal(t, done.code, 2)
+	var record runner.Record
+	if err := json.Unmarshal([]byte(done.stdout), &record); err != nil {
+		t.Fatal(err, done.stdout, done.stderr)
+	}
+	equal(t, *record.Verdict, "inconclusive")
+	equal(t, record.Cleanup, "done")
+	reason := "run directory was replaced by a link; cleanup evidence in " + record.Dir + ".cleanup-"
+	contains(t, *record.Reason, reason)
+	contains(t, done.stderr, reason)
+	stores, err := os.ReadDir(filepath.Join(filepath.Dir(root), "stores"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, len(stores), 0)
+	folder := strings.TrimPrefix(*record.Reason, "run directory was replaced by a link; cleanup evidence in ")
+	cleanupLog := read(t, filepath.Join(folder, "frame-cleanup", "stdout"))
+	if strings.Contains(cleanupLog, "ghp_") || !strings.Contains(cleanupLog, "[redacted]") {
+		t.Fatalf("cleanup evidence kept the secret: %q", cleanupLog)
+	}
+	if strings.Contains(done.stdout, "ghp_") || strings.Contains(done.stderr, "ghp_") {
+		t.Fatal("the output holds the secret")
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, len(entries), 0)
+}
+
+// A word that plants a link at the run's temporary record cannot make verilex write the record
+// outside the run.
+func TestRunRecordTempLinkIsNotFollowed(t *testing.T) {
+	root := product(t)
+	target := filepath.Join(t.TempDir(), "target")
+	write(t, target, "sentinel\n", 0600)
+	addWord(t, root, "store-glanced", `ln -s "$TARGET" "$(dirname "$VERILEX_EVIDENCE")/run.json.tmp"
+echo '{"verdict": "pass", "observation": "fine"}'
+`)
+	done := verilex(t, root, map[string]string{"TARGET": target}, "run", "store-open | store-glanced")
+	equal(t, done.code, 0)
+	equal(t, read(t, target), "sentinel\n")
+	record := lastRun(t, root)
+	equal(t, verdicts(record), []string{"green", "green"})
+	info, err := os.Lstat(filepath.Join(record.Dir, "run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, info.Mode().IsRegular(), true)
+}
+
+// The stdout and exit files are verilex's own records, never reports or writes through a link.
+func TestEvidenceRecordLinkIsNotFollowed(t *testing.T) {
+	for _, c := range []struct{ label, name, observation string }{
+		{"stdout-pass", "stdout", "outside"},
+		{"stdout-secret", "stdout", "ghp_" + strings.Repeat("A", 36)},
+		{"stderr", "stderr", "outside"},
+		{"exit", "exit", "outside"},
+	} {
+		t.Run(c.label, func(t *testing.T) {
+			name := c.name
+			root := product(t)
+			outside := filepath.Join(t.TempDir(), "outside")
+			text := `{"verdict": "pass", "observation": "` + c.observation + `"}` + "\n"
+			write(t, outside, text, 0600)
+			report := `{"verdict": "pass", "observation": "real"}`
+			if name == "stdout" {
+				report = `{"verdict": "fail", "preconditions_held": true, "observation": "real"}`
+			}
+			addWord(t, root, "store-glanced", `rm -f "$VERILEX_EVIDENCE/`+name+`"
+ln -s "$OUTSIDE" "$VERILEX_EVIDENCE/`+name+`"
+echo '`+report+`'
+`)
+			done := verilex(t, root, map[string]string{"OUTSIDE": outside}, "run", "store-open | store-glanced")
+			equal(t, done.code, 2)
+			record := lastRun(t, root)
+			equal(t, verdicts(record), []string{"green", "inconclusive"})
+			equal(t, record.Words[1].Reason, any("cannot scan evidence "+name+": permission denied"))
+			if name == "stdout" {
+				equal(t, record.Words[1].Observation, nil)
+			}
+			equal(t, read(t, outside), text)
+		})
+	}
+}
+
 // A file or directory the word left without read permission is scanned all the same, and keeps
 // its mode: a clean one leaves the run green, and a secret inside one is redacted.
 func TestEvidenceWithoutReadPermissionIsScanned(t *testing.T) {

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -77,11 +76,15 @@ func Admit(p dictionary.Project, name, verdictPath string) (Verdict, *lifecycle.
 		return v, nil, fmt.Errorf("%s: not a packet for %s", packetPath, name)
 	}
 	stale := fmt.Errorf("%s changed since packet %s; propose it again", name, v.Packet)
-	digest, err := lifecycle.WordDigest(w)
+	// A packet an earlier verilex proposed stored full-mode digests; the files still match it when
+	// nothing Git records changed, as check accepts the same digests in an admission. The record
+	// keeps the packet's digests, the ones the curator judged, so a file saved while admit runs
+	// is drift, never admitted.
+	sameWord, err := lifecycle.WordMatches(w, packet.WordDigest)
 	if err != nil {
 		return v, nil, err
 	}
-	binding, err := fingerprint.Digests(p)
+	sameBinding, err := fingerprint.BindingMatches(p, packet.Binding)
 	if err != nil {
 		return v, nil, err
 	}
@@ -89,7 +92,7 @@ func Admit(p dictionary.Project, name, verdictPath string) (Verdict, *lifecycle.
 	if err != nil {
 		return v, nil, fmt.Errorf("%v; %v", err, stale)
 	}
-	if digest != packet.WordDigest || !maps.Equal(binding, packet.Binding) || len(current) != len(packet.Sections) {
+	if !sameWord || !sameBinding || len(current) != len(packet.Sections) {
 		return v, nil, stale
 	}
 	hashes := map[string]string{}
@@ -109,6 +112,6 @@ func Admit(p dictionary.Project, name, verdictPath string) (Verdict, *lifecycle.
 	for _, use := range packet.Uses {
 		runs = append(runs, use.Run)
 	}
-	a := &lifecycle.Admission{Word: name, Date: now(), Curator: v.Curator, Reason: v.Reason, Packet: v.Packet, Runs: runs, WordDigest: digest, Binding: binding, Sections: hashes}
+	a := &lifecycle.Admission{Word: name, Date: now(), Curator: v.Curator, Reason: v.Reason, Packet: v.Packet, Runs: runs, WordDigest: packet.WordDigest, Binding: packet.Binding, Sections: hashes}
 	return v, a, writeJSON(lifecycle.AdmissionPath(w), a)
 }

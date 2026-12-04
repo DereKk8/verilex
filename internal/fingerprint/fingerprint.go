@@ -72,10 +72,40 @@ func (part Part) ProofDigest() (string, error) {
 // LegacyDigest reproduces the full-mode binding digest written before Git-mode
 // normalization. Only an exact match can preserve an older admission.
 func (part Part) LegacyDigest() (string, error) {
-	return part.digest(func(info fs.FileInfo) fs.FileMode { return info.Mode().Perm() }, nil)
+	return part.digest(LegacyPerm, nil)
 }
 
-func (part Part) digest(perm func(fs.FileInfo) fs.FileMode, runnable func(string) bool) (string, error) {
+// Matches reports whether the part as it is now is the one a record stored: its current digest,
+// or an exact full-mode digest from before Git-mode normalization.
+func (part Part) Matches(recorded string) (bool, error) {
+	digest, err := part.Digest()
+	if err != nil || digest == recorded {
+		return digest == recorded, err
+	}
+	legacy, err := part.LegacyDigest()
+	return legacy == recorded, err
+}
+
+// BindingMatches reports whether a project's binding as it is now is the one recorded, part by
+// part, as Part.Matches accepts it.
+func BindingMatches(p dictionary.Project, recorded map[string]string) (bool, error) {
+	parts, err := Binding(p)
+	if err != nil || len(parts) != len(recorded) {
+		return false, err
+	}
+	for _, part := range parts {
+		stored, ok := recorded[part.Name]
+		if !ok {
+			return false, nil
+		}
+		if match, err := part.Matches(stored); err != nil || !match {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func (part Part) digest(perm func(fs.FileInfo) fs.FileMode, runnable func(string) (bool, error)) (string, error) {
 	lines := make([]string, len(part.Names))
 	for i, name := range part.Names {
 		digest, err := tree(filepath.Join(part.Dir, name), true, perm, runnable)
@@ -122,7 +152,7 @@ func Cache(name string) bool { return name == "__pycache__" }
 func Tree(root string) (string, error) { return tree(root, false, RecordedPerm, dictionary.Executable) }
 
 // tree records runnable(path) for each file when runnable is not nil.
-func tree(root string, skipCaches bool, perm func(fs.FileInfo) fs.FileMode, runnable func(string) bool) (string, error) {
+func tree(root string, skipCaches bool, perm func(fs.FileInfo) fs.FileMode, runnable func(string) (bool, error)) (string, error) {
 	info, err := os.Stat(root)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -169,7 +199,7 @@ func tree(root string, skipCaches bool, perm func(fs.FileInfo) fs.FileMode, runn
 	return Of(lines.String()), nil
 }
 
-func file(path string, info fs.FileInfo, perm func(fs.FileInfo) fs.FileMode, runnable func(string) bool) (string, error) {
+func file(path string, info fs.FileInfo, perm func(fs.FileInfo) fs.FileMode, runnable func(string) (bool, error)) (string, error) {
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("%s is not a regular file", path)
 	}
@@ -181,7 +211,11 @@ func file(path string, info fs.FileInfo, perm func(fs.FileInfo) fs.FileMode, run
 	sum := sha256.New()
 	fmt.Fprintf(sum, "file %o\n", perm(info))
 	if runnable != nil {
-		fmt.Fprintf(sum, "runnable %t\n", runnable(path))
+		can, err := runnable(path)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(sum, "runnable %t\n", can)
 	}
 	if _, err = io.Copy(sum, f); err != nil {
 		return "", err
@@ -196,14 +230,37 @@ func file(path string, info fs.FileInfo, perm func(fs.FileInfo) fs.FileMode, run
 // bits share one digest. When owner execute is absent, group and other
 // execute bits stay in the mode (0644 | perm&0011): root or a non-owner can
 // still execute such a file, so 0654 must not share a digest with 0644.
+// A file's set-user-ID, set-group-ID and sticky bits stay too, as 04000, 02000
+// and 01000: Git never sets them, and a set-user-ID binary runs as another user.
 func RecordedPerm(info fs.FileInfo) fs.FileMode {
 	if info.IsDir() {
 		return 0o755
 	}
 	if info.Mode().Perm()&0o100 != 0 {
-		return 0o755
+		return 0o755 | special(info)
 	}
-	return 0o644 | info.Mode().Perm()&0o011
+	return 0o644 | info.Mode().Perm()&0o011 | special(info)
+}
+
+// LegacyPerm is the full permission verilex stored before Git-mode normalization, with a file's
+// special bits added as RecordedPerm adds them. That earlier format left them out, so a record it
+// wrote still matches a file without special bits, and a file that gained one no longer matches.
+func LegacyPerm(info fs.FileInfo) fs.FileMode {
+	if info.IsDir() {
+		return info.Mode().Perm()
+	}
+	return info.Mode().Perm() | special(info)
+}
+
+// special is a file's set-user-ID, set-group-ID and sticky bits as Unix mode bits.
+func special(info fs.FileInfo) fs.FileMode {
+	var bits fs.FileMode
+	for _, b := range []struct{ mode, unix fs.FileMode }{{fs.ModeSetuid, 0o4000}, {fs.ModeSetgid, 0o2000}, {fs.ModeSticky, 0o1000}} {
+		if info.Mode()&b.mode != 0 {
+			bits |= b.unix
+		}
+	}
+	return bits
 }
 
 // Of is the sha256 of a text, in hex.

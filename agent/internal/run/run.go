@@ -796,9 +796,9 @@ func touchedClaims(ctx context.Context, verilex, project string, changed []strin
 const lookupTimeout = 30 * time.Second
 
 // verilexJSON runs one read-only verilex command for the launcher itself and decodes its JSON
-// into out, with the project as its working directory (verilex reads a relative path from there,
-// not from --project). A refusal comes back as verilex worded it, and a deadline as
-// context.DeadlineExceeded.
+// into out, with the project as its working directory. verilex reads a relative --changed path
+// from the project root, so the working directory does not change the result. A refusal comes
+// back as verilex worded it, and a deadline as context.DeadlineExceeded.
 func verilexJSON(ctx context.Context, verilex, project string, out any, args ...string) error {
 	stdout, stderr, err := command(ctx, lookupTimeout, append([]string{verilex, "--project", project}, args...), project, os.Environ(), nil)
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {

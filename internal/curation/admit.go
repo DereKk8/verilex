@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -77,6 +76,16 @@ func Admit(p dictionary.Project, name, verdictPath string) (Verdict, *lifecycle.
 		return v, nil, fmt.Errorf("%s: not a packet for %s", packetPath, name)
 	}
 	stale := fmt.Errorf("%s changed since packet %s; propose it again", name, v.Packet)
+	// A packet an earlier verilex proposed stored full-mode digests; the files still match it when
+	// nothing Git records changed, as check accepts the same digests in an admission.
+	sameWord, err := lifecycle.WordMatches(w, packet.WordDigest)
+	if err != nil {
+		return v, nil, err
+	}
+	sameBinding, err := fingerprint.BindingMatches(p, packet.Binding)
+	if err != nil {
+		return v, nil, err
+	}
 	digest, err := lifecycle.WordDigest(w)
 	if err != nil {
 		return v, nil, err
@@ -89,7 +98,7 @@ func Admit(p dictionary.Project, name, verdictPath string) (Verdict, *lifecycle.
 	if err != nil {
 		return v, nil, fmt.Errorf("%v; %v", err, stale)
 	}
-	if digest != packet.WordDigest || !maps.Equal(binding, packet.Binding) || len(current) != len(packet.Sections) {
+	if !sameWord || !sameBinding || len(current) != len(packet.Sections) {
 		return v, nil, stale
 	}
 	hashes := map[string]string{}

@@ -4,7 +4,7 @@
 
 Every word result carries a proof stamp: a fingerprint of everything the result depended on.
 
-- the word's own directory (`word.md`, `run`, its `admission.json` and anything beside them, with permissions);
+- the word's own directory (`word.md`, `run`, its `admission.json` and anything beside them, with the permissions verilex records, below);
 - for a word that proves a claim, the seal of its onboarding decision (`word admission`), so onboarding runs its chains live once more;
 - the fingerprint of the claim version the word proves, so a pass is evidence only for that version, and the claim's sources, so the first run after a re-map is live;
 - everything in `.verilex/words/` outside word directories (helpers words share), `.verilex/config.yaml` and `.verilex/frame/`;
@@ -12,7 +12,7 @@ Every word result carries a proof stamp: a fingerprint of everything the result 
 - the verilex executable;
 - the stamp of the step before it, so a change anywhere upstream reaches every later word.
 
-Permissions in a stamp follow Git's file modes, so checkouts that differ only by umask share a stamp: a file with owner execute counts as `0755`, a file with no execute bit as `0644`, and group or other execute bits are kept only when owner execute is absent. Each file in the stamp also records whether the user running verilex can execute it. So a green recorded by a user who could run a file is never reused by a user who cannot, for example a group member after `chmod g-x` while owner execute stays. The cost: users who differ in whether they can execute a file do not share a green, and the first run after upgrading to this rule is live once for each chain.
+Permissions in a stamp follow verilex's rule, which starts from what Git records, so checkouts that differ only by umask share a stamp. Git records only whether owner execute is set, so a file with owner execute counts as `0755` and a file with no execute bit as `0644`. verilex keeps two things Git does not record: group or other execute bits when owner execute is absent (`0654` is not `0644`, because root or a non-owner can execute it), and a file's set-user-ID, set-group-ID and sticky bits (Git never sets them, and a set-user-ID binary runs as another user). Write bits and directory modes do not count. Each file in the stamp also records whether verilex's effective user and groups can execute it, as the kernel decides for an exec, with ACLs and `noexec` mounts. So a green recorded by a user who could run a file is never reused by a user who cannot, for example a group member after `chmod g-x` while owner execute stays, or a process whose real user is root and whose effective user is not. When the real and the effective user differ and the kernel cannot check the effective one (Linux before 5.8 has no `faccessat2`), the step has no stamp and runs live. The cost: users who differ in whether they can execute a file do not share a green, and the first run after upgrading to this rule is live once for each chain.
 
 ## When a chain is skipped
 <!-- claims: chain-skipped -->

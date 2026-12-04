@@ -156,14 +156,24 @@ func (r *Run) Execute(p Plan, opts Options) (Record, error) {
 	if err != nil {
 		r.stop(verdict.Inconclusive, err.Error())
 	}
-	if opts.Keep {
+	// A word that replaced the run directory leaves no record to tear a kept instance down from,
+	// so verilex tears it down now and saves nothing through the link.
+	_, dirErr := realDirectory(r.record.Dir)
+	replaced := dirErr != nil
+	if opts.Keep && !replaced {
 		r.record.Cleanup = "kept"
-	} else if r.record.Instance != nil || p.kept == nil {
+	} else if r.record.Instance != nil || p.kept == nil || replaced {
 		if cleanErr := cleanup(r.project, &r.record, r.record.Dir, r.env); cleanErr != nil {
 			r.record.Verdict = ptr(verdict.Inconclusive)
 			r.record.Reason = ptr(cleanErr.Error())
 			err = cleanErr
 		}
+	}
+	if replaced {
+		if err == nil {
+			err = dirErr
+		}
+		return r.record, err
 	}
 	proven := map[string]ledger.Entry{}
 	if !r.trial {
@@ -528,6 +538,15 @@ func Cleanup(project dictionary.Project, record *Record, dir string) error {
 func cleanup(project dictionary.Project, record *Record, dir string, env Env) error {
 	defer record.removePycache()
 	evidence := filepath.Join(dir, "frame-cleanup")
+	// A word may have replaced the run directory with a link. The instance must still be torn
+	// down, so the cleanup frame step writes its evidence to a new private folder instead.
+	moved := ""
+	if _, err := realDirectory(dir); err != nil {
+		if moved, err = os.MkdirTemp(filepath.Dir(dir), record.Run+".cleanup-*"); err != nil {
+			return err
+		}
+		evidence = filepath.Join(moved, "frame-cleanup")
+	}
 	code, err := execute([]string{project.Frame("cleanup")}, evidence, environment(project, record, evidence, env), frameTimeout, "", false)
 	if err != nil {
 		return err
@@ -590,6 +609,11 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 		record.Reason = ptr(cause)
 	}
 	record.Finished = now()
+	if moved != "" {
+		reason := "run directory was replaced by a link; cleanup evidence in " + moved
+		record.Verdict, record.Reason = ptr(verdict.Inconclusive), ptr(reason)
+		return errors.New(reason)
+	}
 	return Save(dir, record)
 }
 

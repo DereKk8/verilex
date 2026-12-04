@@ -703,9 +703,13 @@ echo '{"verdict": "fail", "observation": "real", "preconditions_held": true}'
 // Swapping the run directory must not bypass the evidence-directory check or redirect later
 // frame steps, record writes or cache cleanup outside the run.
 func TestRunDirectoryLinkIsNotFollowed(t *testing.T) {
-	for _, c := range []struct{ name, observation string }{
-		{"pass-report", "outside"},
-		{"secret-report", "ghp_" + strings.Repeat("A", 36)},
+	for _, c := range []struct {
+		name, observation string
+		keep              bool
+	}{
+		{"pass-report", "outside", false},
+		{"secret-report", "ghp_" + strings.Repeat("A", 36), false},
+		{"keep", "outside", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root := product(t)
@@ -727,7 +731,11 @@ mv "$run" "$run.gone"
 ln -s "$OUTSIDE" "$run"
 echo '{"verdict": "fail", "observation": "real", "preconditions_held": true}'
 `)
-			done := verilex(t, root, map[string]string{"OUTSIDE": outside}, "run", "--json", "store-open | store-glanced")
+			args := []string{"run", "--json", "store-open | store-glanced"}
+			if c.keep {
+				args = append(args, "--keep")
+			}
+			done := verilex(t, root, map[string]string{"OUTSIDE": outside}, args...)
 			equal(t, done.code, 2)
 			var record runner.Record
 			if err := json.Unmarshal([]byte(done.stdout), &record); err != nil {
@@ -737,6 +745,18 @@ echo '{"verdict": "fail", "observation": "real", "preconditions_held": true}'
 			equal(t, verdicts(record), []string{"green", "inconclusive"})
 			equal(t, record.Words[1].Reason, any("cannot scan evidence 02-store-glanced: permission denied"))
 			equal(t, record.Words[1].Observation, nil)
+			// The instance is torn down even with --keep, because no record is left to tear it down from.
+			equal(t, record.Cleanup, "done")
+			stores, err := os.ReadDir(filepath.Join(filepath.Dir(root), "stores"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			equal(t, len(stores), 0)
+			reason := "run directory was replaced by a link; cleanup evidence in " + record.Dir + ".cleanup-"
+			contains(t, *record.Reason, reason)
+			contains(t, done.stderr, reason)
+			folder := strings.TrimPrefix(*record.Reason, "run directory was replaced by a link; cleanup evidence in ")
+			equal(t, read(t, filepath.Join(folder, "frame-cleanup", "exit")), "0\n")
 			equal(t, read(t, filepath.Join(evidence, "exit")), "sentinel\n")
 			equal(t, read(t, filepath.Join(evidence, "stdout")), stdout)
 			equal(t, read(t, filepath.Join(outside, "run.json")), "sentinel\n")

@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/DereKk8/verilex/internal/runner"
 )
 
 // leftover is a process a word starts and leaves running. It records its pid, waits until the
@@ -585,9 +587,118 @@ func TestRetriedCleanupAfterOlderCleanupKeepsRecordedLeak(t *testing.T) {
 	retriedCleanupIsInconclusive(t, root, env, kept, continued)
 }
 
+// hiddenTrials makes the dirty-open trial's launch leave a hidden process, the way ssh-agent
+// serves an instance, while the healthy trial's store-open runs, by a handshake through files in
+// $HIDDEN_OUT rather than by timing: store-open writes word and waits until the hidden process
+// writes its pid to hidden. With forks set, the hidden process forks a new hidden orphan, which
+// writes forked, once the healthy trial's word runs again alone and writes alone; that word then
+// waits until the hidden process no longer runs or forked exists. It returns the
+// onboard result.
+func hiddenTrials(t *testing.T, forks bool) output {
+	t.Helper()
+	root := product(t)
+	out := t.TempDir()
+	launch := filepath.Join(root, ".verilex", "frame", "launch")
+	write(t, launch, read(t, launch)+`import ctypes, sys, time
+out = Path(os.environ["HIDDEN_OUT"])
+
+def wait_for(name):
+    for _ in range(500):
+        if (out / name).exists():
+            return
+        time.sleep(0.02)
+    sys.exit("launch: no " + name)
+
+def hide(name):
+    os.setsid()
+    ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
+    (out / (name + ".tmp")).write_text(str(os.getpid()))
+    (out / (name + ".tmp")).rename(out / name)
+
+if os.environ.get("TALLY_DEFECT"):
+    wait_for("word")
+    if os.fork() == 0:
+        hide("hidden")
+        if os.environ.get("HIDDEN_FORKS"):
+            for _ in range(1500):
+                if (out / "alone").exists():
+                    if os.fork() == 0:
+                        if os.fork() == 0:
+                            hide("forked")
+                            time.sleep(30)
+                        os._exit(0)
+                    break
+                time.sleep(0.02)
+        time.sleep(30)
+        os._exit(0)
+`, 0755)
+	t.Cleanup(func() {
+		for _, name := range []string{"hidden", "forked"} {
+			if pid, err := strconv.Atoi(readOptional(filepath.Join(out, name))); err == nil {
+				syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+	word := filepath.Join(root, ".verilex", "words", "store-open", "run")
+	write(t, word, strings.Replace(read(t, word), `result("pass"`, `import os, time
+out = Path(os.environ["HIDDEN_OUT"])
+trial = Path(os.environ["VERILEX_EVIDENCE"]).parts
+if "01-healthy-store-open" in trial:
+    (out / "word").touch()
+    for _ in range(500):
+        if (out / "hidden").exists():
+            break
+        time.sleep(0.02)
+    else:
+        result("fail", preconditions_held=False, detail="no hidden process")
+elif "01-healthy-store-open-alone" in trial and os.environ.get("HIDDEN_FORKS"):
+    (out / "alone").touch()
+    hidden = int((out / "hidden").read_text())
+    for _ in range(500):
+        try:
+            if (out / "forked").exists() or open(f"/proc/{hidden}/stat").read().rsplit(")", 1)[1].split()[0] == "Z":
+                break
+        except FileNotFoundError:
+            break
+        time.sleep(0.02)
+result("pass"`, 1), 0755)
+	env := map[string]string{"HIDDEN_OUT": out}
+	if forks {
+		env["HIDDEN_FORKS"] = "1"
+	}
+	for range 2 {
+		equal(t, verilex(t, root, env, "run", chain).code, 0)
+	}
+	return verilex(t, root, env, "onboard", "store-open")
+}
+
+// onboardedAlone checks that onboarding admitted store-open after the healthy trial, blamed for
+// the dirty-open trial's hidden process, ran again on its own and passed.
+func onboardedAlone(t *testing.T, done output) {
+	t.Helper()
+	if done.code != 0 || !strings.HasPrefix(done.stdout, "onboarded store-open") {
+		t.Fatalf("onboard: %d\n%s%s", done.code, done.stdout, done.stderr)
+	}
+	trials := filepath.Join(result(t, done).Record, "trials")
+	first := trialRecord(t, filepath.Join(trials, "01-healthy-store-open"))
+	equal(t, verdicts(first), []string{"inconclusive"})
+	equal(t, first.Words[0].Reason, any("a process the word started did not stop"))
+	equal(t, verdicts(trialRecord(t, filepath.Join(trials, "01-healthy-store-open-alone"))), []string{"green"})
+}
+
+func trialRecord(t *testing.T, dir string) runner.Record {
+	t.Helper()
+	record, err := runner.ReadRecord(filepath.Join(dir, "run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
 // Onboarding runs its trials at once in one verilex process. When one trial's launch leaves a
 // hidden process behind while another trial's word runs, that process becomes a child of verilex
-// that started while the word ran, yet it is not the word's: the word is onboarded.
+// that started while the word ran, yet it is not the word's: the blamed trial runs again on its
+// own, and the word is onboarded.
 func TestConcurrentTrialIsNotBlamedForAnotherTrialsHiddenProcess(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("only Linux hides a process that is not dumpable")
@@ -595,37 +706,42 @@ func TestConcurrentTrialIsNotBlamedForAnotherTrialsHiddenProcess(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads every process's environment")
 	}
-	root := product(t)
-	out := t.TempDir()
-	// launch leaves a hidden process that ends on its own, the way ssh-agent serves an instance;
-	// under the planted defect it does so later, while the healthy trial's word still runs.
-	launch := filepath.Join(root, ".verilex", "frame", "launch")
-	write(t, launch, read(t, launch)+`import ctypes, time
-if os.environ.get("TALLY_DEFECT"):
-    time.sleep(0.7)
-if os.fork() == 0:
-    os.setsid()
-    ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
-    open(os.path.join(os.environ["HIDDEN_OUT"], str(os.getpid())), "w").close()
-    time.sleep(5)
-    os._exit(0)
-`, 0755)
-	t.Cleanup(func() {
-		names, _ := os.ReadDir(out)
-		for _, name := range names {
-			if pid, err := strconv.Atoi(name.Name()); err == nil {
-				syscall.Kill(pid, syscall.SIGKILL)
-			}
-		}
-	})
-	word := filepath.Join(root, ".verilex", "words", "store-open", "run")
-	write(t, word, strings.Replace(read(t, word), `result("pass"`, "import time\ntime.sleep(1.5)\nresult(\"pass\"", 1), 0755)
-	env := map[string]string{"HIDDEN_OUT": out}
-	for range 2 {
-		equal(t, verilex(t, root, env, "run", chain).code, 0)
+	done := hiddenTrials(t, false)
+	onboardedAlone(t, done)
+}
+
+// A hidden process another trial left behind that forks a new hidden orphan while the blamed
+// trial runs alone does not make that trial inconclusive again: verilex stops what the earlier
+// trials left before the trial runs alone.
+func TestTrialAloneIsNotBlamedForWhatAnotherTrialsProcessForks(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux hides a process that is not dumpable")
 	}
-	done := verilex(t, root, env, "onboard", "store-open")
-	if done.code != 0 || !strings.HasPrefix(done.stdout, "onboarded store-open") {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every process's environment")
+	}
+	done := hiddenTrials(t, true)
+	onboardedAlone(t, done)
+}
+
+// A word that reports blocked with the text verilex gives a process that did not stop is still
+// blocked: its trial does not run again alone, and onboarding stays inconclusive.
+func TestBlockedWordWithLeftoverTextIsNotRunAlone(t *testing.T) {
+	root := product(t)
+	word := filepath.Join(root, ".verilex", "words", "store-open", "run")
+	write(t, word, strings.Replace(read(t, word), `result("pass"`, `import os
+if "01-healthy-store-open" in Path(os.environ["VERILEX_EVIDENCE"]).parts:
+    result("blocked", detail="a process the word started did not stop")
+result("pass"`, 1), 0755)
+	for range 2 {
+		equal(t, verilex(t, root, nil, "run", chain).code, 0)
+	}
+	done := verilex(t, root, nil, "onboard", "store-open")
+	equal(t, done.code, 2)
+	if !strings.HasPrefix(done.stdout, "inconclusive store-open: trial healthy store-open was inconclusive: store-open: a process the word started did not stop\n") {
 		t.Fatalf("onboard: %d\n%s%s", done.code, done.stdout, done.stderr)
+	}
+	if fileExists(filepath.Join(result(t, done).Record, "trials", "01-healthy-store-open-alone")) {
+		t.Error("the trial of a word that reported blocked ran again alone")
 	}
 }

@@ -107,6 +107,9 @@ type WordRecord struct {
 	// ProvidesOnly marks a claim plan's step that ran only to provide a state another step
 	// requires: it proves no claim, and its verdict is no claim's verdict.
 	ProvidesOnly bool `json:"provides_only,omitempty"`
+	// lingered marks a word that verilex made inconclusive because a process did not stop (see
+	// Lingered); it is not recorded.
+	lingered bool
 }
 
 type Record struct {

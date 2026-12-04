@@ -14,3 +14,6 @@ func started(int) (uint64, error) { return 0, nil }
 
 // adopt does nothing, because leftovers lists nothing here.
 func adopt() error { return nil }
+
+// strays lists nothing, because verilex adopts no process here (see adopt).
+func strays() (procs, error) { return procs{}, nil }

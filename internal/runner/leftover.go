@@ -16,9 +16,45 @@ import (
 var errLeftover = errors.New("a process the word started did not stop")
 
 // Lingered reports whether a word of the run ended inconclusive because a process it may have
-// started did not stop (see stopLeftovers).
+// started did not stop (see stopLeftovers). Only verilex's own finding counts: a word that reports
+// blocked with the same text in its detail did not linger.
 func (r Record) Lingered() bool {
-	return slices.ContainsFunc(r.Words, func(w WordRecord) bool { return w.Reason == errLeftover.Error() })
+	return slices.ContainsFunc(r.Words, func(w WordRecord) bool { return w.lingered && w.Reason == errLeftover.Error() })
+}
+
+// StopStrays stops every process that is still a child of verilex although no word or frame step
+// runs, as between onboarding trials: a process a word or a frame step left behind, such as a
+// hidden one that cleanup could not tell was the run's (see stopLeftovers). Only on Linux does
+// verilex adopt such processes (see adopt), so elsewhere there are none. It returns errLeftover
+// if one still runs after leftoverWait.
+func StopStrays() error {
+	deadline := time.Now().Add(leftoverWait)
+	reap := map[int]bool{}
+	defer func() { reapEnded(reap) }()
+	for {
+		found, err := strays()
+		if err != nil {
+			return err
+		}
+		running := 0
+		for _, pid := range found.kill {
+			if err = syscall.Kill(pid, syscall.SIGKILL); err != nil && err != syscall.ESRCH && err != syscall.EPERM {
+				return err
+			}
+			running++
+		}
+		for _, pid := range found.ours {
+			reap[pid] = true
+		}
+		reapEnded(reap)
+		if running == 0 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errLeftover
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // list finds a word's leftover processes; tests replace it to reach a process verilex may not stop.

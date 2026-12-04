@@ -109,7 +109,9 @@ func (s state) env(all []state) runner.Env {
 // On Linux verilex counts a hidden process that became its child while a word ran as the word's
 // (see runner), so a hidden process that one trial leaves behind can make a word of another
 // trial that runs at the same time inconclusive. Such a trial runs again on its own once the
-// others end, where no other trial runs to leave one, and its second result counts.
+// others end, and its second result counts. First verilex stops every process the earlier trials
+// left as its child, so none can start a process while the trial runs alone; if one does not
+// stop, the trial may end inconclusive again, never green on another's process.
 func trials(p dictionary.Project, dir string, specs []Trial, first int) []Trial {
 	results := make([]Trial, len(specs))
 	lingered := make([]bool, len(specs))
@@ -128,6 +130,7 @@ func trials(p dictionary.Project, dir string, specs []Trial, first int) []Trial 
 	if len(specs) > 1 {
 		for i, spec := range specs {
 			if lingered[i] {
+				_ = runner.StopStrays()
 				results[i], _ = trial(p, filepath.Join(dir, fmt.Sprintf("%02d-%s-%s-alone", first+i+1, spec.State, spec.Word)), spec)
 			}
 		}

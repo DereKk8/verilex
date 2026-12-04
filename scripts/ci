@@ -3,6 +3,9 @@
 # usage: scripts/ci [lint|mod|vuln|test|test-core|test-agent|build|smoke|boundary|site|canary|canary-guards|author-prompts ...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Build tools and coverage go under one folder that is removed on exit; canary keeps its own on failure.
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
 
 lint() {
   unformatted=$(gofmt -l .)
@@ -29,7 +32,7 @@ vuln() {
   GOTOOLCHAIN="$root" go tool govulncheck ./...
   # site/ keeps its own dependencies, outside go.work; the same govulncheck checks them, against
   # the standard library of the Go its go.mod requires.
-  tools="$(mktemp -d)"
+  tools="$(mktemp -d -p "$scratch")"
   GOTOOLCHAIN="$root" go build -o "$tools" golang.org/x/vuln/cmd/govulncheck
   site="go$(GOWORK=off go -C site mod edit -print | sed -n 's/^go //p')"
   (cd site && GOWORK=off GOTOOLCHAIN="$site" "$tools/govulncheck" ./...)
@@ -39,7 +42,7 @@ vuln() {
 # It is a server, so its go.mod requires a Go whose net/http has the latest fixes; GOTOOLCHAIN=auto
 # fetches that Go where CI pins an older one.
 site() {
-  tools="$(mktemp -d)"
+  tools="$(mktemp -d -p "$scratch")"
   go build -o "$tools" honnef.co/go/tools/cmd/staticcheck
   (
     cd site
@@ -53,7 +56,7 @@ site() {
 test_() { test_core; test_agent; }
 test_core() {
   # tests/ builds verilex itself; the instrumented binary writes coverage to GOCOVERDIR, which go test would override
-  cover="${COVER_OUT:-$(mktemp -d)}"
+  cover="${COVER_OUT:-$(mktemp -d -p "$scratch")}"
   rm -rf "$cover" && mkdir -p "$cover"
   # shellcheck disable=SC2046
   go test -race $(go list ./... | grep -v '/tests$')

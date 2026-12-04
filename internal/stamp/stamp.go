@@ -17,7 +17,7 @@ import (
 )
 
 // format changes whenever the meaning of a stamp changes, so old stamps stop matching.
-const format = "verilex-stamp-1"
+const format = "verilex-stamp-2"
 
 // Stamp fingerprints one step of a chain.
 type Stamp struct {
@@ -55,7 +55,7 @@ func Chain(project dictionary.Project, steps []dictionary.Step) []Stamp {
 	} else {
 		common["config"] = digest
 	}
-	if binding, err := fingerprint.Digests(project); err != nil {
+	if binding, err := fingerprint.ProofDigests(project); err != nil {
 		unclear = err.Error()
 	} else {
 		maps.Copy(common, binding)

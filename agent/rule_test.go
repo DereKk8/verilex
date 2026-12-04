@@ -13,15 +13,15 @@ import (
 )
 
 // TestVerdictRule checks docs/verdict-rule.md row by row: subtest NN is row NN, with that row's
-// spec, the brain's runs and the verdict. Change the two together.
+// spec, the brain's runs and the verdict. Change the two together. Each row gets its own product,
+// because parallel rows must not see one another's files: row 06's sandbox probe writes into its project.
 func TestVerdictRule(t *testing.T) {
-	p := changedProduct(t)
 	for _, row := range verdictRule {
 		t.Run(row.name, func(t *testing.T) {
 			if row.endsAfter == "" {
 				t.Parallel()
 			}
-			row.run(t, p.product)
+			row.run(t, changedProduct(t).product)
 		})
 	}
 }
@@ -104,10 +104,6 @@ var verdictRule = []rule{
 	},
 	{
 		name: "07 the project changes during the run (F1)", spec: intent(store),
-		setup: func(t *testing.T, r *ruleRun) {
-			r.product = copyAdmittedProduct(t, r.dir)
-			gitRepo(t, r.product, "bin/tally")
-		},
 		brain: "verilex run --claim store-opened > /dev/null\n",
 		during: func(t *testing.T, r *ruleRun) {
 			path := filepath.Join(r.product, "bin", "tally")

@@ -1,0 +1,815 @@
+package tests
+
+import (
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/DereKk8/verilex/internal/curation"
+	"github.com/DereKk8/verilex/internal/runner"
+)
+
+// admittedSkippingCheckout is a tally checkout whose three words are admitted and whose
+// default chain already has a green run, so check is clean and plan skips.
+func admittedSkippingCheckout(t *testing.T) string {
+	t.Helper()
+	root := baseline(t)
+	used(t, root, chain)
+	equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (3 admitted)\n")
+	plan := verilex(t, root, nil, "plan", chain)
+	if !strings.HasPrefix(plan.stdout, "plan: skip 3, run 0\n") {
+		t.Fatalf("baseline plan: %q", plan.stdout)
+	}
+	return root
+}
+
+// verilexIn runs the CLI with working directory dir. root is still the product: pass
+// --project root when dir is not the product.
+func verilexIn(t *testing.T, root, dir string, args ...string) output {
+	t.Helper()
+	cmd, stdout, stderr := command(root, nil, args...)
+	cmd.Dir = dir
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return (&process{cmd, stdout, stderr}).wait(t)
+}
+
+func groupWritable(t *testing.T, root string) {
+	t.Helper()
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		return os.Chmod(path, info.Mode().Perm()|0o020)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func stampsOf(t *testing.T, raw string) []string {
+	t.Helper()
+	var rec runner.Record
+	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.Words) != 3 {
+		t.Fatalf("words: %+v", rec.Words)
+	}
+	stamps := make([]string, len(rec.Words))
+	for i, word := range rec.Words {
+		if word.Stamp == "" {
+			t.Fatalf("%s has no stamp in %s", word.Word, raw)
+		}
+		stamps[i] = word.Word + "=" + word.Stamp
+	}
+	return stamps
+}
+
+// Group-write bits are not part of the commit. A checkout that differs only by those
+// bits keeps the same proof-stamp digests, and check reports no drift.
+func TestGroupWritableCheckoutKeepsDigestsAndSkips(t *testing.T) {
+	root := admittedSkippingCheckout(t)
+	beforeRun := verilex(t, root, nil, "run", "--json", chain)
+	equal(t, beforeRun.code, 0)
+	beforeStamps := stampsOf(t, beforeRun.stdout)
+	beforePlan := verilex(t, root, nil, "plan", chain).stdout
+	if !strings.HasPrefix(beforePlan, "plan: skip 3, run 0\n") {
+		t.Fatalf("baseline plan: %q", beforePlan)
+	}
+
+	groupWritable(t, filepath.Join(root, ".verilex"))
+
+	equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (3 admitted)\n")
+	equal(t, verilex(t, root, nil, "plan", chain).stdout, beforePlan)
+	afterRun := verilex(t, root, nil, "run", "--json", chain)
+	equal(t, afterRun.code, 0)
+	equal(t, stampsOf(t, afterRun.stdout), beforeStamps)
+}
+
+const changedTally = "changed: 3 claim(s); 0 of 3 known chain(s) must re-run\n" +
+	"item-added  A named item is in the store.\n" +
+	"item-listed  A stored item shows up when a user lists the store.\n" +
+	"store-opened  A new, empty store is open and ready for items.\n" +
+	"  3 chain(s) still skip: `verilex plan '<chain>'` cites the run each relies on\n"
+
+// A relative --changed path is resolved against --project, from any working directory.
+func TestRelativeChangedPathResolvesAgainstProject(t *testing.T) {
+	root := admittedSkippingCheckout(t)
+	outside := t.TempDir()
+
+	t.Run("index", func(t *testing.T) {
+		got := verilexIn(t, root, outside, "--project", root, "index", "--changed", "bin/tally")
+		equal(t, got.code, 0)
+		equal(t, got.stderr, "")
+		equal(t, got.stdout, changedTally)
+	})
+	t.Run("files", func(t *testing.T) {
+		got := verilexIn(t, root, outside, "--project", root, "index", "--json", "--changed", "bin/tally")
+		equal(t, got.code, 0)
+		var change struct {
+			Files  []string `json:"files"`
+			Claims []struct {
+				Claim string `json:"claim"`
+			} `json:"claims"`
+		}
+		if err := json.Unmarshal([]byte(got.stdout), &change); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, change.Files, []string{"bin/tally"})
+		names := make([]string, len(change.Claims))
+		for i, claim := range change.Claims {
+			names[i] = claim.Claim
+		}
+		equal(t, names, []string{"item-added", "item-listed", "store-opened"})
+	})
+	t.Run("run", func(t *testing.T) {
+		got := verilexIn(t, root, outside, "--project", root, "run", "--changed", "bin/tally")
+		equal(t, got.code, 0)
+		equal(t, got.stderr, "")
+		if !strings.HasPrefix(got.stdout, "green: 3 green, skipped: stamps match run ") {
+			t.Fatalf("stdout %q", got.stdout)
+		}
+	})
+	t.Run("plan", func(t *testing.T) {
+		got := verilexIn(t, root, outside, "--project", root, "plan", "--changed", "bin/tally")
+		equal(t, got.code, 0)
+		equal(t, got.stderr, "")
+		if !strings.HasPrefix(got.stdout, "plan: skip 3, run 0;") {
+			t.Fatalf("stdout %q", got.stdout)
+		}
+	})
+	t.Run("absolute", func(t *testing.T) {
+		got := verilexIn(t, root, outside, "--project", root, "index", "--changed", filepath.Join(root, "bin", "tally"))
+		equal(t, got.code, 0)
+		equal(t, got.stderr, "")
+		equal(t, got.stdout, changedTally)
+	})
+}
+
+// Bits git does not record leave the admitted digests and the proof stamps alone when no
+// execute bit changes. 0700 keeps the owner execute bit, and directory modes are ignored.
+// Group or other execute bits without owner execute (0654, 0645) stay in the digest because
+// root or a non-owner can execute the file, so they drift and force a live run.
+func TestUntrackedPermissionBitsKeepDigestsAndSkip(t *testing.T) {
+	cases := []struct {
+		name  string
+		path  string
+		mode  os.FileMode
+		drift bool
+	}{
+		{"file 0700", filepath.Join(".verilex", "words", "item-stored", "run"), 0o700, false},
+		{"directory 0700", filepath.Join(".verilex", "words", "item-stored"), 0o700, false},
+		{"group execute only", filepath.Join(".verilex", "words", "item-stored", "word.md"), 0o654, true},
+		{"other execute only", filepath.Join(".verilex", "words", "item-stored", "word.md"), 0o645, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root := admittedSkippingCheckout(t)
+			beforeRun := verilex(t, root, nil, "run", "--json", chain)
+			equal(t, beforeRun.code, 0)
+			beforeStamps := stampsOf(t, beforeRun.stdout)
+			beforePlan := verilex(t, root, nil, "plan", chain).stdout
+			if !strings.HasPrefix(beforePlan, "plan: skip 3, run 0\n") {
+				t.Fatalf("baseline plan: %q", beforePlan)
+			}
+			if err := os.Chmod(filepath.Join(root, c.path), c.mode); err != nil {
+				t.Fatal(err)
+			}
+			if !c.drift {
+				equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (3 admitted)\n")
+				equal(t, verilex(t, root, nil, "plan", chain).stdout, beforePlan)
+				afterRun := verilex(t, root, nil, "run", "--json", chain)
+				equal(t, afterRun.code, 0)
+				equal(t, stampsOf(t, afterRun.stdout), beforeStamps)
+				return
+			}
+			equal(t, verilex(t, root, nil, "check").stdout, "check: 1 of 3 admitted drift-suspect; they always run\n  item-stored: the word's files changed since onboarding\n")
+			equal(t, verilex(t, root, nil, "plan", chain).stdout, "plan: skip 0, run 3; item-stored apple: word changed\n")
+			afterRun := verilex(t, root, nil, "run", "--json", chain)
+			equal(t, afterRun.code, 0)
+			var rec runner.Record
+			if err := json.Unmarshal([]byte(afterRun.stdout), &rec); err != nil {
+				t.Fatal(err)
+			}
+			equal(t, rec.Skipped, false)
+			equal(t, rec.Rerun, "item-stored apple: word changed")
+			if stampNamed(t, stampsOf(t, afterRun.stdout), "item-stored") == stampNamed(t, beforeStamps, "item-stored") {
+				t.Fatalf("item-stored stamp unchanged at %s", stampNamed(t, beforeStamps, "item-stored"))
+			}
+		})
+	}
+}
+
+// mapRootUser skips the test unless unshare --map-root-user can run as uid 0 in a user
+// namespace, as a container's root does. The Linux CI runner allows it, so a failed probe
+// fails the test there instead of skipping.
+func mapRootUser(t *testing.T) {
+	t.Helper()
+	err := exec.Command("unshare", "--map-root-user", "true").Run()
+	if err == nil {
+		return
+	}
+	if runtime.GOOS == "linux" && os.Getenv("GITHUB_ACTIONS") == "true" {
+		t.Fatalf("unshare --map-root-user failed on the CI runner: %v", err)
+	}
+	t.Skipf("unshare --map-root-user unavailable here (%v)", err)
+}
+
+func verilexAsRoot(t *testing.T, root string, args ...string) output {
+	t.Helper()
+	cmd, stdout, stderr := command(root, nil, args...)
+	unsharePath, err := exec.LookPath("unshare")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped := append([]string{"unshare", "--map-root-user", cmd.Path}, cmd.Args[1:]...)
+	cmd.Path = unsharePath
+	cmd.Args = wrapped
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return (&process{cmd, stdout, stderr}).wait(t)
+}
+
+// A green recorded while a file has group execute without owner execute (0654) must not be
+// reused after chmod 0644 removes that execute bit: as root or a non-owner, the product
+// binary was executable at 0654 and fails to execute at 0644.
+func TestGroupExecuteGreenNotReusedAfterChmod0644(t *testing.T) {
+	t.Run("word file", func(t *testing.T) {
+		root := admittedSkippingCheckout(t)
+		contract := filepath.Join(root, ".verilex", "words", "item-stored", "word.md")
+		if err := os.Chmod(contract, 0o654); err != nil {
+			t.Fatal(err)
+		}
+		admitted(t, root, "item-stored")
+		used(t, root, chain)
+		planAt0654 := verilex(t, root, nil, "plan", chain).stdout
+		if !strings.HasPrefix(planAt0654, "plan: skip 3, run 0\n") {
+			t.Fatalf("plan at 0654: %q", planAt0654)
+		}
+
+		if err := os.Chmod(contract, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, verilex(t, root, nil, "check").stdout, "check: 1 of 3 admitted drift-suspect; they always run\n  item-stored: the word's files changed since onboarding\n")
+		equal(t, verilex(t, root, nil, "plan", chain).stdout, "plan: skip 0, run 3; item-stored apple: word changed\n")
+		after := verilex(t, root, nil, "run", "--json", chain)
+		equal(t, after.code, 0)
+		var rec runner.Record
+		if err := json.Unmarshal([]byte(after.stdout), &rec); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, rec.Skipped, false)
+		equal(t, rec.Rerun, "item-stored apple: word changed")
+	})
+
+	t.Run("input binary as root", func(t *testing.T) {
+		mapRootUser(t)
+		root := admittedSkippingCheckout(t)
+		tallyBin := filepath.Join(root, "bin", "tally")
+		if err := os.Chmod(tallyBin, 0o654); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(tallyBin, 0o755) })
+
+		live := verilexAsRoot(t, root, "run", "--json", chain)
+		equal(t, live.code, 0)
+		var rec runner.Record
+		if err := json.Unmarshal([]byte(live.stdout), &rec); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, rec.Skipped, false)
+		planAt0654 := verilexAsRoot(t, root, "plan", chain).stdout
+		if !strings.HasPrefix(planAt0654, "plan: skip 3, run 0\n") {
+			t.Fatalf("root plan at 0654: %q", planAt0654)
+		}
+
+		if err := os.Chmod(tallyBin, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, verilexAsRoot(t, root, "plan", chain).stdout, "plan: skip 0, run 3; store-open: input bin/tally changed\n")
+		after := verilexAsRoot(t, root, "run", chain)
+		equal(t, after.code, 2)
+		contains(t, after.stdout, "inconclusive:")
+	})
+}
+
+type nsIdentity struct {
+	name     string
+	uid, gid int
+}
+
+// runAsIdentity runs the copied verilex binary inside a subordinate user namespace as id.
+// Hosts without unshare/setpriv skip the CLI test here and rely on the simulated-identity
+// matrix in internal/fingerprint/fingerprint_test.go.
+func runAsIdentity(t *testing.T, base string, id nsIdentity, args ...string) output {
+	t.Helper()
+	bin := filepath.Join(base, "verilex")
+	nsArgs := []string{"--map-auto", "--map-root-user"}
+	if id.uid == 0 && id.gid == 0 {
+		nsArgs = append(nsArgs, bin)
+	} else {
+		nsArgs = append(nsArgs, "setpriv",
+			fmt.Sprintf("--reuid=%d", id.uid),
+			fmt.Sprintf("--regid=%d", id.gid),
+			fmt.Sprintf("--groups=%d", id.gid),
+			"--", bin)
+	}
+	nsArgs = append(nsArgs, args...)
+	cmd := exec.Command("unshare", nsArgs...)
+	cmd.Dir = filepath.Join(base, "tally")
+	for _, value := range os.Environ() {
+		if !strings.HasPrefix(value, "TALLY_") &&
+			!strings.HasPrefix(value, "VERILEX_") &&
+			!strings.HasPrefix(value, "XDG_CONFIG_HOME=") &&
+			!strings.HasPrefix(value, "GOCOVERDIR=") &&
+			!strings.HasPrefix(value, "HOME=") &&
+			!strings.HasPrefix(value, "TMPDIR=") &&
+			!strings.HasPrefix(value, "PYTHONPYCACHEPREFIX=") {
+			cmd.Env = append(cmd.Env, value)
+		}
+	}
+	cmd.Env = append(cmd.Env,
+		"VERILEX_HOME="+filepath.Join(base, "state"),
+		"TALLY_STORES="+filepath.Join(base, "stores"),
+		"XDG_CONFIG_HOME="+filepath.Join(base, "config"),
+		"HOME=/nonexistent",
+		"TMPDIR="+filepath.Join(base, "tmp"),
+		"PYTHONPYCACHEPREFIX="+filepath.Join(base, "tmp", "pycache"),
+	)
+	stdout, stderr := &strings.Builder{}, &strings.Builder{}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return (&process{cmd, stdout, stderr}).wait(t)
+}
+
+func nsExec(t *testing.T, args ...string) {
+	t.Helper()
+	cmd := exec.Command("unshare", append([]string{"--map-auto", "--map-root-user"}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("unshare %v: %v\n%s", args, err, out)
+	}
+}
+
+// Covers owner, root, group member, and other across execute-bit add/remove transitions
+// (u+x, g+x, o+x) on a real shared checkout. Whenever the running identity cannot execute
+// bin/tally after a mode change (or under another identity's pass), plan must force a live
+// run and run must end inconclusive instead of reusing a green.
+func TestExecuteBitChangesAcrossIdentitiesNeverReuseGreen(t *testing.T) {
+	otherUser(t)
+	if _, err := exec.LookPath("setpriv"); err != nil {
+		if runtime.GOOS == "linux" && os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatalf("setpriv missing on Linux CI: %v", err)
+		}
+		t.Skipf("setpriv unavailable (%v); simulated identities are tested in internal/fingerprint", err)
+	}
+
+	// Place the namespace workspace directly under /tmp so non-owner subordinate uids can
+	// traverse it even when TMPDIR sits inside a 0700 home directory.
+	base, err := os.MkdirTemp("/tmp", "verilex-s1-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = exec.Command("unshare", "--map-auto", "--map-root-user", "rm", "-rf", base).Run()
+		_ = os.RemoveAll(base)
+	})
+
+	root := filepath.Join(base, "tally")
+	err = filepath.WalkDir("fixtures/tally", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel("fixtures/tally", path)
+		if err != nil {
+			return err
+		}
+		dest := filepath.Join(root, rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.MkdirAll(dest, info.Mode().Perm()|0o755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dest, data, info.Mode().Perm())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binBytes, err := os.ReadFile(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "verilex"), binBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"state", "stores", "config", "tmp", filepath.Join("tmp", "pycache")} {
+		if err := os.MkdirAll(filepath.Join(base, sub), 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	owner := nsIdentity{"owner", 1001, 1500}
+	rootID := nsIdentity{"root", 0, 0}
+	group := nsIdentity{"group", 1002, 1500}
+	other := nsIdentity{"other", 1003, 1600}
+
+	nsExec(t, "chown", "-R", "1001:1500", root,
+		filepath.Join(base, "state"), filepath.Join(base, "stores"),
+		filepath.Join(base, "config"), filepath.Join(base, "tmp"))
+	nsExec(t, "chmod", "-R", "g+rwX,o+rX", root)
+	openShared := func() {
+		nsExec(t, "chmod", "-R", "a+rwX",
+			filepath.Join(base, "state"), filepath.Join(base, "stores"),
+			filepath.Join(base, "config"), filepath.Join(base, "tmp"))
+	}
+	openShared()
+
+	// Onboard all three words once as owner so every identity tests an admitted checkout.
+	for range 2 {
+		got := runAsIdentity(t, base, owner, "run", chain)
+		equal(t, got.code, 0)
+		contains(t, got.stdout, "green: 3 green")
+	}
+	for _, w := range []string{"store-open", "item-stored", "item-listed"} {
+		got := runAsIdentity(t, base, owner, "onboard", w)
+		equal(t, got.code, 0)
+		contains(t, got.stdout, "onboarded")
+	}
+	nsExec(t, "chmod", "0664", filepath.Join(root, ".verilex", "grouping.yaml"))
+	openShared()
+
+	tallyBin := filepath.Join(root, "bin", "tally")
+	setMode := func(path string, mode os.FileMode) {
+		nsExec(t, "chmod", fmt.Sprintf("%04o", mode), path)
+	}
+
+	// Transition matrix: every identity x remove/add of u+x, g+x, o+x.
+	cases := []struct {
+		name      string
+		id        nsIdentity
+		start     os.FileMode
+		after     os.FileMode
+		wantSkip  bool // after transition, identity can still execute and stamp is unchanged
+		wantRunOK bool // after transition, a live run succeeds (false => inconclusive exit 2)
+	}{
+		// Owner (1001:1500): executes iff u+x is set.
+		{"owner remove u+x", owner, 0o775, 0o675, false, false},
+		{"owner add u+x", owner, 0o675, 0o775, false, true},
+		{"owner remove g+x", owner, 0o775, 0o765, true, true},
+		{"owner add g+x", owner, 0o765, 0o775, true, true},
+		{"owner remove o+x", owner, 0o775, 0o774, true, true},
+		{"owner add o+x", owner, 0o774, 0o775, true, true},
+
+		// Root (0:0): executes iff any execute bit (u+x, g+x, o+x) is set.
+		{"root remove u+x", rootID, 0o744, 0o644, false, false},
+		{"root add u+x", rootID, 0o644, 0o744, false, true},
+		{"root remove g+x", rootID, 0o654, 0o644, false, false},
+		{"root add g+x", rootID, 0o644, 0o654, false, true},
+		{"root remove o+x", rootID, 0o645, 0o644, false, false},
+		{"root add o+x", rootID, 0o644, 0o645, false, true},
+
+		// Group member (1002:1500): executes iff g+x is set (S1).
+		{"group remove g+x (0775->0765)", group, 0o775, 0o765, false, false},
+		{"group remove g+x (0775->0744)", group, 0o775, 0o744, false, false},
+		{"group add g+x", group, 0o765, 0o775, false, true},
+		{"group remove u+x", group, 0o775, 0o675, false, true},
+		{"group add u+x", group, 0o675, 0o775, false, true},
+		{"group remove o+x", group, 0o775, 0o774, true, true},
+		{"group add o+x", group, 0o774, 0o775, true, true},
+
+		// Other (1003:1600): executes iff o+x is set.
+		{"other remove o+x (0775->0774)", other, 0o775, 0o774, false, false},
+		{"other remove o+x (0755->0754)", other, 0o755, 0o754, false, false},
+		{"other add o+x", other, 0o774, 0o775, false, true},
+		{"other remove u+x", other, 0o775, 0o675, false, true},
+		{"other add u+x", other, 0o675, 0o775, false, true},
+		{"other remove g+x", other, 0o775, 0o765, true, true},
+		{"other add g+x", other, 0o765, 0o775, true, true},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// Clear ledger before each case so only this case's starting run is on record.
+			nsExec(t, "rm", "-rf", filepath.Join(base, "state", "tally", "ledger"))
+			setMode(tallyBin, c.start)
+			openShared()
+
+			startRun := runAsIdentity(t, base, c.id, "run", chain)
+			openShared()
+			if !c.wantRunOK {
+				// Starting state must be runnable and green before we remove the execute bit.
+				equal(t, startRun.code, 0)
+				contains(t, startRun.stdout, "green: 3 green")
+				if !strings.HasPrefix(runAsIdentity(t, base, c.id, "plan", chain).stdout, "plan: skip 3, run 0\n") {
+					t.Fatalf("expected baseline skip at %04o for %s", c.start, c.id.name)
+				}
+			}
+
+			setMode(tallyBin, c.after)
+			planOut := runAsIdentity(t, base, c.id, "plan", chain).stdout
+			runOut := runAsIdentity(t, base, c.id, "run", chain)
+			openShared()
+
+			if !c.wantRunOK {
+				equal(t, planOut, "plan: skip 0, run 3; store-open: input bin/tally changed\n")
+				equal(t, runOut.code, 2)
+				contains(t, runOut.stdout, "inconclusive:")
+				return
+			}
+			if c.wantSkip {
+				if !strings.HasPrefix(planOut, "plan: skip 3, run 0\n") {
+					t.Fatalf("expected skip at %04o for %s, got %q", c.after, c.id.name, planOut)
+				}
+				equal(t, runOut.code, 0)
+				contains(t, runOut.stdout, "green: 3 green, skipped:")
+				return
+			}
+			// Not skipped, and executable at after mode: must run live and succeed.
+			if strings.HasPrefix(planOut, "plan: skip 3, run 0\n") {
+				t.Fatalf("expected live plan after %04o -> %04o for %s, got %q", c.start, c.after, c.id.name, planOut)
+			}
+			equal(t, runOut.code, 0)
+			contains(t, runOut.stdout, "green: 3 green;")
+		})
+	}
+
+	// Cross-identity shared ledger: a pass recorded by an identity that can execute bin/tally
+	// must never be reused by an identity that cannot execute it.
+	t.Run("cross identity no shared false green", func(t *testing.T) {
+		nsExec(t, "rm", "-rf", filepath.Join(base, "state", "tally", "ledger"))
+		setMode(tallyBin, 0o744)
+		openShared()
+		got := runAsIdentity(t, base, owner, "run", chain)
+		equal(t, got.code, 0)
+		contains(t, got.stdout, "green: 3 green")
+		openShared()
+
+		for _, reader := range []nsIdentity{group, other} {
+			equal(t, runAsIdentity(t, base, reader, "plan", chain).stdout,
+				"plan: skip 0, run 3; store-open: input bin/tally changed\n")
+			r := runAsIdentity(t, base, reader, "run", chain)
+			equal(t, r.code, 2)
+			contains(t, r.stdout, "inconclusive:")
+		}
+
+		nsExec(t, "rm", "-rf", filepath.Join(base, "state", "tally", "ledger"))
+		setMode(tallyBin, 0o754)
+		openShared()
+		got = runAsIdentity(t, base, group, "run", chain)
+		equal(t, got.code, 0)
+		contains(t, got.stdout, "green: 3 green")
+		openShared()
+
+		equal(t, runAsIdentity(t, base, other, "plan", chain).stdout,
+			"plan: skip 0, run 3; store-open: input bin/tally changed\n")
+		r := runAsIdentity(t, base, other, "run", chain)
+		equal(t, r.code, 2)
+		contains(t, r.stdout, "inconclusive:")
+	})
+
+	// Shared binding (frame/refresh): removing group execute changes the group member's frame stamp.
+	t.Run("group remove g+x on frame script", func(t *testing.T) {
+		nsExec(t, "rm", "-rf", filepath.Join(base, "state", "tally", "ledger"))
+		setMode(tallyBin, 0o775)
+		refresh := filepath.Join(root, ".verilex", "frame", "refresh")
+		setMode(refresh, 0o775)
+		openShared()
+
+		got := runAsIdentity(t, base, group, "run", chain)
+		equal(t, got.code, 0)
+		contains(t, got.stdout, "green: 3 green")
+		openShared()
+
+		setMode(refresh, 0o765)
+		t.Cleanup(func() { setMode(refresh, 0o775) })
+		equal(t, runAsIdentity(t, base, group, "plan", chain).stdout,
+			"plan: skip 0, run 3; store-open: frame changed\n")
+	})
+}
+
+// Removing the owner execute bit from a file git recorded as executable changes the
+// admission digest and the proof stamp. word.md starts at 0644, so the test first
+// records it as executable and then returns it to 0644.
+func TestRemovingOwnerExecuteInvalidatesAdmissionAndStamp(t *testing.T) {
+	root := admittedSkippingCheckout(t)
+	contract := filepath.Join(root, ".verilex", "words", "item-stored", "word.md")
+	if err := os.Chmod(contract, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	admitted(t, root, "item-stored")
+	equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (3 admitted)\n")
+
+	live := verilex(t, root, nil, "run", "--json", chain)
+	equal(t, live.code, 0)
+	var rec runner.Record
+	if err := json.Unmarshal([]byte(live.stdout), &rec); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, rec.Skipped, false)
+	equal(t, rec.Rerun, "item-stored apple: word changed")
+
+	skipped := verilex(t, root, nil, "plan", chain)
+	if !strings.HasPrefix(skipped.stdout, "plan: skip 3, run 0\n") {
+		t.Fatalf("plan after recording the executable contract: %q", skipped.stdout)
+	}
+	beforeRun := verilex(t, root, nil, "run", "--json", chain)
+	equal(t, beforeRun.code, 0)
+	before := stampNamed(t, stampsOf(t, beforeRun.stdout), "item-stored")
+
+	if err := os.Chmod(contract, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, verilex(t, root, nil, "check").stdout, "check: 1 of 3 admitted drift-suspect; they always run\n  item-stored: the word's files changed since onboarding\n")
+	removed := verilex(t, root, nil, "run", "--json", chain)
+	equal(t, removed.code, 0)
+	if err := json.Unmarshal([]byte(removed.stdout), &rec); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, rec.Skipped, false)
+	after := stampNamed(t, stampsOf(t, removed.stdout), "item-stored")
+	if after == before {
+		t.Fatalf("item-stored stamp still %s", before)
+	}
+}
+
+// This is the last main build before Git-mode normalization. Build the actual old
+// CLI so the regression tests read records the old onboarding flow really wrote.
+func legacyPermissionBinary(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "source.tar")
+	build := exec.Command("go", "build", "-C", dir, "-o", filepath.Join(dir, "verilex"), "./cmd/verilex")
+	// Strip GOFLAGS so scripts/ci's -cover flag does not instrument the old commit with a mismatched covmeta.
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "GOFLAGS=") {
+			build.Env = append(build.Env, entry)
+		}
+	}
+	for _, cmd := range []*exec.Cmd{
+		exec.Command("git", "-C", "..", "archive", "--format=tar", "--output="+archive, "70424d426ec0"),
+		exec.Command("tar", "-xf", archive, "-C", dir),
+		build,
+	} {
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %v\n%s", cmd.Args, err, out)
+		}
+	}
+	return filepath.Join(dir, "verilex")
+}
+
+func verilexBinary(t *testing.T, bin, root string, args ...string) output {
+	t.Helper()
+	cmd, stdout, stderr := command(root, nil, args...)
+	cmd.Path, cmd.Args[0] = bin, bin
+	filtered := make([]string, 0, len(cmd.Env))
+	for _, entry := range cmd.Env {
+		if !strings.HasPrefix(entry, "GOCOVERDIR=") {
+			filtered = append(filtered, entry)
+		}
+	}
+	cmd.Env = filtered
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return (&process{cmd, stdout, stderr}).wait(t)
+}
+
+func TestLegacyGroupWritableAdmissionSurvivesUpgrade(t *testing.T) {
+	old := legacyPermissionBinary(t)
+	root := product(t)
+	groupWritable(t, filepath.Join(root, ".verilex"))
+	for range 2 {
+		got := verilexBinary(t, old, root, "run", chain)
+		equal(t, got.code, 0)
+		contains(t, got.stdout, "green: 3 green")
+	}
+	for _, word := range []string{"store-open", "item-stored", "item-listed"} {
+		got := verilexBinary(t, old, root, "onboard", word)
+		equal(t, got.code, 0)
+		contains(t, got.stdout, "onboarded")
+	}
+	equal(t, verilexBinary(t, old, root, "check").stdout, "check: no drift (3 admitted)\n")
+
+	t.Run("unchanged", func(t *testing.T) {
+		equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (3 admitted)\n")
+		contains(t, verilex(t, root, nil, "index").stdout, "index tally: 3 active claim(s)")
+		used(t, root, chain)
+		contains(t, verilex(t, root, nil, "plan", chain).stdout, "plan: skip 3, run 0\n")
+	})
+
+	for _, c := range []struct {
+		name, path, reason string
+		mode               bool
+	}{
+		{"word byte", ".verilex/words/item-stored/word.md", "item-stored: the word's files changed since onboarding", false},
+		{"word mode", ".verilex/words/item-stored/word.md", "item-stored: the word's files changed since onboarding", true},
+		{"frame byte", ".verilex/frame/launch", "the frame changed since onboarding", false},
+		{"frame file mode", ".verilex/frame/refresh", "the frame changed since onboarding", true},
+		{"frame dir mode", ".verilex/frame", "the frame changed since onboarding", true},
+		{"shared byte", ".verilex/words/tally_word.py", "the shared word files changed since onboarding", false},
+		{"shared mode", ".verilex/words/tally_word.py", "the shared word files changed since onboarding", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(root, c.path)
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.mode {
+				bit := os.FileMode(0o100)
+				if info.IsDir() {
+					bit = 0o020
+				}
+				if err := os.Chmod(path, info.Mode().Perm()^bit); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := os.Chmod(path, info.Mode().Perm()); err != nil {
+						t.Fatal(err)
+					}
+				})
+			} else {
+				before := read(t, path)
+				write(t, path, before+"\n# changed after onboarding\n", info.Mode().Perm())
+				t.Cleanup(func() { write(t, path, before, info.Mode().Perm()) })
+			}
+			contains(t, verilex(t, root, nil, "check").stdout, c.reason)
+			contains(t, verilex(t, root, nil, "plan", chain).stdout, "plan: skip 0, run 3;")
+		})
+	}
+	equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (3 admitted)\n")
+
+	t.Run("claimless admission", func(t *testing.T) {
+		cRoot := product(t)
+		addWord(t, cRoot, "store-glanced", `echo '{"verdict": "pass", "observation": "fine"}'`+"\n")
+		groupWritable(t, filepath.Join(cRoot, ".verilex"))
+		for range 2 {
+			got := verilexBinary(t, old, cRoot, "run", "store-open | store-glanced")
+			equal(t, got.code, 0)
+			contains(t, got.stdout, "green: 2 green")
+		}
+		prop := verilexBinary(t, old, cRoot, "propose", "store-glanced")
+		equal(t, prop.code, 0)
+		packetPath := regexp.MustCompile(`packet: (\S+)`).FindStringSubmatch(prop.stdout)[1]
+		var packet curation.Packet
+		if err := json.Unmarshal([]byte(read(t, packetPath)), &packet); err != nil {
+			t.Fatal(err)
+		}
+		file := verdict(t, cRoot, `{"word": "store-glanced", "packet": "`+packet.ID+`", "verdict": "admit", "curator": "m"}`)
+		got := verilexBinary(t, old, cRoot, "admit", "store-glanced", "--verdict", file)
+		equal(t, got.code, 0)
+		equal(t, verilexBinary(t, old, cRoot, "check").stdout, "check: no drift (1 admitted)\n")
+
+		equal(t, verilex(t, cRoot, nil, "check").stdout, "check: no drift (1 admitted)\n")
+
+		wordFile := filepath.Join(cRoot, ".verilex", "words", "store-glanced", "word.md")
+		info, err := os.Stat(wordFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(wordFile, info.Mode().Perm()^0o100); err != nil {
+			t.Fatal(err)
+		}
+		contains(t, verilex(t, cRoot, nil, "check").stdout, "store-glanced: the word's files changed since admission")
+		if err := os.Chmod(wordFile, info.Mode().Perm()); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, verilex(t, cRoot, nil, "check").stdout, "check: no drift (1 admitted)\n")
+	})
+}
+
+func stampNamed(t *testing.T, stamps []string, name string) string {
+	t.Helper()
+	prefix := name + "="
+	for _, stamp := range stamps {
+		if strings.HasPrefix(stamp, prefix) {
+			return stamp
+		}
+	}
+	t.Fatalf("no stamp for %s in %v", name, stamps)
+	return ""
+}

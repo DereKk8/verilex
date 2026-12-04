@@ -21,6 +21,7 @@ func usageJSON(t *testing.T, root string, env map[string]string) map[string]any 
 }
 
 func TestUsageRecordsVerdictsAndSurvivesCleanup(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	green := verilex(t, root, nil, "run", chain, "--tokens", "120", "--estimated", "--change", "local-change")
 	equal(t, green.code, 0)
@@ -62,6 +63,7 @@ func TestUsageRecordsVerdictsAndSurvivesCleanup(t *testing.T) {
 }
 
 func TestUsageConcurrentRunsAndInvalidInput(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	shared := t.TempDir()
 	env := map[string]string{"VERILEX_USAGE_LEDGER": shared}
@@ -82,6 +84,7 @@ func TestUsageConcurrentRunsAndInvalidInput(t *testing.T) {
 }
 
 func TestUsageNeverMarksRedOrInconclusiveAsMiss(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	equal(t, verilex(t, root, map[string]string{"TALLY_DEFECT": "drop-adds"}, "run", chain).code, 1)
 	id := lastRun(t, root).Run
@@ -92,6 +95,7 @@ func TestUsageNeverMarksRedOrInconclusiveAsMiss(t *testing.T) {
 }
 
 func TestUsageAnnotationHonorsJSON(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	equal(t, verilex(t, root, nil, "run", chain).code, 0)
 	id := lastRun(t, root).Run
@@ -106,6 +110,7 @@ func TestUsageAnnotationHonorsJSON(t *testing.T) {
 }
 
 func TestUsageJSONListsEveryMissOldestFirst(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	equal(t, verilex(t, root, nil, "run", chain).code, 0)
 	id := lastRun(t, root).Run
@@ -129,6 +134,7 @@ func TestUsageJSONListsEveryMissOldestFirst(t *testing.T) {
 }
 
 func TestUsageConcurrentMissesKeepRecordedOrder(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	equal(t, verilex(t, root, nil, "run", chain).code, 0)
 	id := lastRun(t, root).Run

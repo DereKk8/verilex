@@ -7,6 +7,7 @@ import (
 )
 
 func TestUsageKeepsStartAndCallerTokensUntilCompletion(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	addHeldWord(t, root)
 	holding := t.TempDir()
@@ -28,6 +29,7 @@ func TestUsageKeepsStartAndCallerTokensUntilCompletion(t *testing.T) {
 }
 
 func TestUsageWriteFailureDoesNotChangeProductVerdict(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	path := filepath.Join(t.TempDir(), "not-a-directory")
 	write(t, path, "occupied", 0600)
@@ -44,6 +46,7 @@ func TestUsageWriteFailureDoesNotChangeProductVerdict(t *testing.T) {
 }
 
 func TestUsageStoresClaimCoverageAndSkip(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	admitted(t, root, "store-open", "item-stored", "item-listed")
 	equal(t, verilex(t, root, nil, "run", chain).code, 0)

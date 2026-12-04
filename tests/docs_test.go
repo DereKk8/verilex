@@ -21,6 +21,7 @@ const guide = "# Guide\n\nHow tally works.\n\n" +
 // Done-when (PER-321): a code change names the doc passages tied to the claims it touches, and a
 // doc change names the claims its passages are tied to, without re-running anything.
 func TestChangeLookupNamesTiedDocPassages(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	writeDoc(t, filepath.Join(root, "docs", "guide.md"), guide)
 	writeDoc(t, filepath.Join(root, "docs", "notes", "plain.md"), "# Plain\n\nNo anchors.\n")
@@ -58,6 +59,7 @@ func TestChangeLookupNamesTiedDocPassages(t *testing.T) {
 // Done-when (PER-321): an anchor that names a claim that does not exist, or that ties no passage,
 // is refused, so a doc never points at a claim nobody proves.
 func TestChangeLookupRefusesABrokenDocAnchor(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	writeDoc(t, filepath.Join(root, "docs", "guide.md"), "# Guide\n\n## Adding items\n\n<!-- claims: item-added item-addded -->\n")
 	done := verilex(t, root, nil, "index", "--changed", "bin/tally")
@@ -108,6 +110,7 @@ func TestChangeLookupRefusesABrokenDocAnchor(t *testing.T) {
 // An anchor shown as an example in an indented code block (four spaces or a tab) ties nothing, as
 // on the site, which shows it; and a UTF-8 byte order mark does not hide the first heading.
 func TestChangeLookupReadsOnlyTheAnchorsTheSiteHides(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	writeDoc(t, filepath.Join(root, "docs", "guide.md"), "\ufeff# Guide\n<!-- claims: item-added -->\n")
 	done := verilex(t, root, nil, "index", "--changed", "docs")
@@ -127,6 +130,7 @@ func TestChangeLookupReadsOnlyTheAnchorsTheSiteHides(t *testing.T) {
 // Only regular files under docs/ are read: a dangling symlink cannot refuse the lookup, a symlink
 // to a file outside the product is not read, and a FIFO cannot block it.
 func TestChangeLookupReadsOnlyRegularDocs(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	docs := filepath.Join(root, "docs")
 	writeDoc(t, filepath.Join(docs, "guide.md"), "# Guide\n<!-- claims: item-added -->\n")

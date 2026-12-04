@@ -133,6 +133,7 @@ func tree(t *testing.T, dir string) map[string]string {
 }
 
 func TestNewScaffoldsProvisionalWordThatNeverPasses(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	done := verilex(t, root, nil, "new", "item-counted", "--implements", itemAdd)
 	equal(t, done.code, 0)
@@ -164,6 +165,7 @@ func TestNewScaffoldsProvisionalWordThatNeverPasses(t *testing.T) {
 }
 
 func TestNewCreatesVerilexWithFrameStubsInBareProject(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	if err := os.RemoveAll(filepath.Join(root, ".verilex")); err != nil {
 		t.Fatal(err)
@@ -187,6 +189,7 @@ func TestNewCreatesVerilexWithFrameStubsInBareProject(t *testing.T) {
 }
 
 func TestProposeNeedsUsesInTwoDifferentRuns(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	withoutClaims(t, root)
 	done := verilex(t, root, nil, "propose", "item-stored")
@@ -227,6 +230,7 @@ func TestProposeNeedsUsesInTwoDifferentRuns(t *testing.T) {
 }
 
 func TestProposeNamesEachBinaryFileByItsSha256(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	withoutClaims(t, root)
 	fixture := filepath.Join(root, ".verilex", "words", "item-stored", "fixture.bin")
@@ -246,6 +250,7 @@ func TestProposeNamesEachBinaryFileByItsSha256(t *testing.T) {
 }
 
 func TestAdmitRecordsCuratorVerdict(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	withoutClaims(t, root)
 	used(t, root, "store-open | item-stored apple")
@@ -279,6 +284,7 @@ func TestAdmitRecordsCuratorVerdict(t *testing.T) {
 }
 
 func TestRejectVerdictLeavesWordProvisional(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	withoutClaims(t, root)
 	used(t, root, "store-open | item-stored apple")
@@ -296,6 +302,7 @@ func TestRejectVerdictLeavesWordProvisional(t *testing.T) {
 }
 
 func TestAdmitRefusesVerdictThatDoesNotMatchItsPacket(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	withoutClaims(t, root)
 	used(t, root, "store-open | item-stored apple")
@@ -327,6 +334,7 @@ func TestAdmitRefusesVerdictThatDoesNotMatchItsPacket(t *testing.T) {
 }
 
 func TestEditingFeatureMapSectionMarksWordDriftSuspect(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	used(t, root, "store-open | item-stored apple")
 	used(t, root, "store-open | item-stored pear")
@@ -360,6 +368,7 @@ func TestEditingFeatureMapSectionMarksWordDriftSuspect(t *testing.T) {
 // A word file's permissions decide how it runs, as its contents do, so a permission git
 // records is drift. 0700 keeps the owner execute bit, so it is the same file git would store.
 func TestChangingWordFilePermissionsMarksWordDriftSuspect(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	used(t, root, "store-open")
 	used(t, root, "store-open")
@@ -391,6 +400,7 @@ func TestChangingWordFilePermissionsMarksWordDriftSuspect(t *testing.T) {
 // permissions are the ones judged. The word stays drift-suspect, and the reason says why rather
 // than claiming that files changed.
 func TestRecordWithoutPermissionDigestIsDriftSuspect(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	addWord(t, root, "store-glanced", `echo '{"verdict": "pass", "observation": "fine"}'`+"\n")
 	used(t, root, "store-open | store-glanced")
@@ -461,6 +471,7 @@ func digestWithoutPermissions(t *testing.T, w dictionary.Word) string {
 // drift-suspect until it is onboarded again. A feature-map line no claim cites, or config.yaml,
 // changes neither.
 func TestEditingSharedWordFilesOrFrameMarksEveryWordDriftSuspect(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	used(t, root, "store-open | item-stored apple")
 	used(t, root, "store-open | item-stored pear")
@@ -507,6 +518,7 @@ func TestEditingSharedWordFilesOrFrameMarksEveryWordDriftSuspect(t *testing.T) {
 // An interpreter cache beside the shared helpers is derived from them and differs between
 // checkouts, so it drifts nothing.
 func TestInterpreterCacheBesideSharedWordFilesDriftsNothing(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	used(t, root, "store-open")
 	used(t, root, "store-open")
@@ -526,6 +538,7 @@ func TestInterpreterCacheBesideSharedWordFilesDriftsNothing(t *testing.T) {
 // Onboarding records the frame and the shared word files its trials ran with, so a change to
 // them while it runs records nothing.
 func TestBindingChangedDuringOnboardingRecordsNothing(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	used(t, root, "store-open")
 	used(t, root, "store-open")
@@ -542,6 +555,7 @@ func TestBindingChangedDuringOnboardingRecordsNothing(t *testing.T) {
 // A decision recorded before onboarding kept the frame and the shared word files cannot say the
 // word still runs with them, so the word is drift-suspect until it is onboarded again.
 func TestDecisionWithoutBindingIsDriftSuspect(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	used(t, root, "store-open")
 	used(t, root, "store-open")
@@ -569,6 +583,7 @@ func TestDecisionWithoutBindingIsDriftSuspect(t *testing.T) {
 // Rule: an outside curator judged a word without a claim with the helpers and frame of its
 // packet's time, so a change to either drifts the admitted word and voids a packet not yet judged.
 func TestWordWithoutClaimDriftsWithSharedWordFilesAndFrame(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	addWord(t, root, "store-glanced", `echo '{"verdict": "pass", "observation": "fine"}'`+"\n")
 	used(t, root, "store-open | store-glanced")
@@ -597,6 +612,7 @@ func TestWordWithoutClaimDriftsWithSharedWordFilesAndFrame(t *testing.T) {
 // A word without a claim keeps the older anchor: its whole feature-map section, or the whole
 // file for a sub-feature id.
 func TestWordWithoutClaimDriftsWithItsWholeSection(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	addWord(t, root, "store-glanced", `echo '{"verdict": "pass", "observation": "fine"}'`+"\n")
 	used(t, root, "store-open | store-glanced")
@@ -612,6 +628,7 @@ func TestWordWithoutClaimDriftsWithItsWholeSection(t *testing.T) {
 }
 
 func TestGapRecordsNoteWithoutTouchingVerifySkill(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	skill := filepath.Join(root, ".cursor")
 	before := tree(t, skill)
@@ -727,6 +744,7 @@ func unadmitted(t *testing.T, root, word string) {
 // Rule: only admitted words are skipped. A provisional word's results are recorded, but a chain
 // that holds one always runs live, even when every stamp matches.
 func TestChainWithProvisionalWordIsNeverSkipped(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	green(t, root, nil, chain)
 	record := green(t, root, nil, chain)
@@ -755,6 +773,7 @@ func TestChainWithProvisionalWordIsNeverSkipped(t *testing.T) {
 
 // Rule: a drift-suspect word always runs, although nothing its stamp covers changed.
 func TestChainWithDriftSuspectWordIsNeverSkipped(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	first := green(t, root, nil, chain)
 	equal(t, green(t, root, nil, chain).Skipped, true)
@@ -798,6 +817,7 @@ func TestChainWithDriftSuspectWordIsNeverSkipped(t *testing.T) {
 // Rule: a use is a green or red step in a live run that was itself green or red. Inconclusive
 // steps, inconclusive runs and skipped runs never drove the product to a verdict.
 func TestOnlyJudgedLiveRunsCountAsUses(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	first := green(t, root, nil, chain)
 	equal(t, green(t, root, nil, chain).Skipped, true)

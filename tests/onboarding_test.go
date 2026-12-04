@@ -2,6 +2,8 @@ package tests
 
 import (
 	"encoding/json"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,14 +38,99 @@ func decision(t *testing.T, root, word string) grouping.Decision {
 
 func groupingFile(root string) string { return filepath.Join(root, ".verilex", "grouping.yaml") }
 
-// baseline onboards tally's three words for real: two uses of the default chain, then onboarding.
+var (
+	baselineOnce sync.Once
+	baselineBase string
+	baselineErr  error
+)
+
+func copyDirTree(src, dst string, rewrite func(rel string, data []byte) []byte) error {
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		dest := filepath.Join(dst, rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.MkdirAll(dest, info.Mode().Perm())
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if rewrite != nil {
+			data = rewrite(rel, data)
+		}
+		return os.WriteFile(dest, data, info.Mode().Perm())
+	})
+}
+
+func prepareBaseline() {
+	base := filepath.Join(workRoot, "baseline")
+	root := filepath.Join(base, "tally")
+	if err := copyDirTree("fixtures/tally", root, nil); err != nil {
+		baselineErr = err
+		return
+	}
+	if err := os.Mkdir(filepath.Join(base, "stores"), 0700); err != nil {
+		baselineErr = err
+		return
+	}
+	run := func(args ...string) error {
+		cmd, stdout, stderr := command(root, nil, args...)
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("baseline %v: %w\n%s%s", args, err, stdout.String(), stderr.String())
+		}
+		return nil
+	}
+	for range 2 {
+		if err := run("run", chain); err != nil {
+			baselineErr = err
+			return
+		}
+	}
+	for _, word := range []string{"store-open", "item-stored", "item-listed"} {
+		if err := run("onboard", word); err != nil {
+			baselineErr = err
+			return
+		}
+	}
+	baselineBase = base
+}
+
+// baseline copies a real onboarded tally baseline (two uses of the default chain, then onboarding
+// of tally's three words, built once per test run by the compiled binary under test).
 func baseline(t *testing.T) string {
 	t.Helper()
-	root := product(t)
-	used(t, root, chain)
-	used(t, root, chain)
-	for _, word := range []string{"store-open", "item-stored", "item-listed"} {
-		onboard(t, root, word)
+	baselineOnce.Do(prepareBaseline)
+	if baselineErr != nil {
+		t.Fatal(baselineErr)
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "tally")
+	if err := copyDirTree(filepath.Join(baselineBase, "tally"), root, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyDirTree(filepath.Join(baselineBase, "state"), filepath.Join(base, "state"), func(rel string, data []byte) []byte {
+		if filepath.Base(rel) == "run.json" {
+			return []byte(strings.ReplaceAll(string(data), baselineBase, base))
+		}
+		return data
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(base, "stores"), 0700); err != nil {
+		t.Fatal(err)
 	}
 	return root
 }
@@ -117,6 +204,7 @@ func trialsOf(r onboarding.Result) []string {
 // says the same as a grouped claim in its own file, so it becomes an alias of that claim, after
 // the behavioral check shows the word and the claim's words agree on every state.
 func TestVariantGroupedByMechanicalMatchWithoutModelCall(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	v := pinOf(t, root, "item-added")
 	equal(t, decision(t, root, "item-stored").Match, grouping.New)
@@ -174,6 +262,7 @@ func TestVariantGroupedByMechanicalMatchWithoutModelCall(t *testing.T) {
 // reads like item-added, and its word passes its own claim's gate, but it behaves unlike
 // item-added's word under each claim's planted defect: one of them is wrong, or the claims differ.
 func TestBehavioralDisagreementIsReportedAsFinding(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	noted := claimLike(t, root, "item-noted", [2]string{"dropped-add: {TALLY_DEFECT: drop-adds}", "muted-add: {TALLY_DEFECT: mute-adds}"})
 	variant(t, root, "item-logged", noted, pyWord(`added = tally("add", name)
@@ -212,6 +301,7 @@ result("pass", observation=f"tally confirmed the add of {name}")`))
 // word behaves like item-added's on every state, so only the agent can tell. Until it decides,
 // the word joins as a claim of its own.
 func TestAmbiguousProposalGoesBackToTheAgent(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	v := pinOf(t, root, "item-added")
 	kept := claimLike(t, root, "item-kept", [2]string{"sentence: A named item is in the store.", "sentence: A user's named item is kept in the store."})
@@ -268,6 +358,7 @@ func TestAmbiguousProposalGoesBackToTheAgent(t *testing.T) {
 // identical decisions, the index reads the same on every call, and the agent's one answer moves
 // all of them, so the claim is never a group and an alias at once.
 func TestEveryWordOfAnUndecidedClaimWaitsForTheAgent(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	v := pinOf(t, root, "item-added")
 	held := claimLike(t, root, "item-held", [2]string{"sentence: A named item is in the store.", "sentence: A user's named item is held in the store."})
@@ -335,6 +426,7 @@ func repin(t *testing.T, root, word, pin string) {
 // A new claim version is a new meaning, so the agent's answer for the old version never carries
 // over: neither when the alias claim changes nor when the claim it was grouped under changes.
 func TestAnswerForAnOldClaimVersionDoesNotCarryOver(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	held := claimLike(t, root, "item-held", [2]string{"sentence: A named item is in the store.", "sentence: A user's named item is held in the store."})
 	variant(t, root, "h1", held, storedRun(t, root))
@@ -362,6 +454,7 @@ func TestAnswerForAnOldClaimVersionDoesNotCarryOver(t *testing.T) {
 // A decision of a word that no longer exists places nothing: a word that pins the claim it was
 // grouped under is matched and asked again.
 func TestDecisionOfARemovedWordPlacesNothing(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	gone := claimLike(t, root, "item-gone", [2]string{"sentence: A named item is in the store.", "sentence: A user's named item is still in the store."})
 	variant(t, root, "g1", gone, storedRun(t, root))
@@ -377,6 +470,7 @@ func TestDecisionOfARemovedWordPlacesNothing(t *testing.T) {
 // Two answers to one open question at once: the grouping file's lock lets one apply, and the
 // other is refused as an answer to a closed question, never a crash.
 func TestConcurrentAnswersApplyOnce(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	held := claimLike(t, root, "item-held", [2]string{"sentence: A named item is in the store.", "sentence: A user's named item is held in the store."})
 	variant(t, root, "item-hold", held, storedRun(t, root))
@@ -429,6 +523,7 @@ func TestConcurrentAnswersApplyOnce(t *testing.T) {
 // A claim the agent puts under a claim whose own question is still open keeps the pending claims
 // it was compared with, so the open claim's answer can still move it.
 func TestClaimMovedUnderAnUndecidedClaimFollowsItsAnswer(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	v := pinOf(t, root, "item-added")
 	held := claimLike(t, root, "item-held", [2]string{"sentence: A named item is in the store.", "sentence: A user's named item is held in the store."})
@@ -453,6 +548,7 @@ func TestClaimMovedUnderAnUndecidedClaimFollowsItsAnswer(t *testing.T) {
 // Done-when (PER-230): a word that misses its planted defect is refused. Correctness is a
 // universal gate: green on the healthy product, red under every planted defect, no false pass.
 func TestWordThatMissesItsPlantedDefectIsRefused(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	v := pinOf(t, root, "item-added")
 	variant(t, root, "item-trusted", v, pyWord(`added = tally("add", name)
@@ -508,6 +604,7 @@ $`).FindStringSubmatch(done.stdout)
 
 // R13: a proposal whose evidence shows only a declared non-proof is rejected, before any trial.
 func TestEvidenceShowingOnlyANonProofIsRejected(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	v := pinOf(t, root, "item-added")
 	variant(t, root, "item-echoed", v, pyWord(`added = tally("add", name)
@@ -534,6 +631,7 @@ result("pass", observation=f"tally printed added {name}")`))
 // R19: onboarding checks the agent's step-to-claim mapping: the steps a claim's source maps
 // must be what its evidence contract proves.
 func TestStepToClaimMappingIsChecked(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	write(t, feature(root, "audit.md"), "# Audit\n\nA user audits an item.\n\n## Sub-features\n\n- `item-audit` confirms that a named item is stored.\n- `item-store` stores a named item.\n\n## Driving it with the tally CLI\n\n- `item-audit`: Run `bin/tally --store \"$STORE\" list`. Expect NAME on its own line.\n- `item-store`: Run `bin/tally --store \"$STORE\" add NAME`. Expect exit 0 and `added NAME`; `store.json` lists NAME.\n", 0644)
 	audited := claimLike(t, root, "item-audited", [2]string{"  - ref: " + itemAdd + "\n    prose: 2948a95bd310\n    requirements:\n      - \"" + addRequirement + "\"", "  - ref: verify-tally/features/audit.md#item-audit\n    prose: 000000000000\n    requirements:\n      - Expect NAME on its own line."})
@@ -553,6 +651,7 @@ func TestStepToClaimMappingIsChecked(t *testing.T) {
 // A requirement sentence in a Sub-features bullet starts with its own id. The id names the step,
 // so it is no expected value: a claim that names the sentence's real values maps it.
 func TestLeadingSubFeatureLabelIsNoExpectedValue(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	write(t, feature(root, "label.md"), "# Label\n\nA user stores a named item.\n\n## Sub-features\n\n- `item-label` must print `added NAME`.\n\n## Driving it with the tally CLI\n\n- `item-label`: Run `bin/tally --store \"$STORE\" add NAME`. Expect exit 0 and `added NAME`; `store.json` lists NAME.\n", 0644)
 	labelled := claimLike(t, root, "item-labelled", [2]string{"  - ref: " + itemAdd + "\n    prose: 2948a95bd310\n    requirements:\n      - \"" + addRequirement + "\"", "  - ref: verify-tally/features/label.md#item-label\n    prose: 000000000000\n    requirements:\n      - \"`item-label` must print `added NAME`.\"\n      - \"" + addRequirement + "\""})
@@ -591,6 +690,7 @@ func pinProse(t *testing.T, root, name string) {
 // leaves it as it is, a refused or rejected proposal changes nothing, and a decision edited by
 // hand no longer matches its seal, so verilex ignores it until the word is onboarded again.
 func TestGroupingFileChangesOnlyThroughOnboarding(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	before := read(t, groupingFile(root))
 	for _, args := range [][]string{
@@ -638,6 +738,7 @@ func TestGroupingFileChangesOnlyThroughOnboarding(t *testing.T) {
 // R17: a claim source in another repository is resolved there, and onboarding records the
 // repository and the commit it checked the mapping against.
 func TestCrossRepoSourceRecordsRepoAndCommit(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")
 	}

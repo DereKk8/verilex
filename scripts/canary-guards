@@ -7,7 +7,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
-trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
+pids=()
+cleanup() {
+  local pid
+  for pid in ${pids[@]+"${pids[@]}"}; do
+    kill "$pid" 2>/dev/null || true
+  done
+  wait 2>/dev/null || true
+  chmod -R u+w "$work"
+  rm -rf "$work"
+}
+trap cleanup EXIT
 head="$(git rev-parse HEAD)" main="$(git show-ref --verify --hash refs/remotes/origin/main)" ||
   { echo "canary-guards: refs/remotes/origin/main is absent (run: git fetch origin main)" >&2; exit 2; }
 objects="$(cd "$(git rev-parse --git-common-dir)" && pwd)/objects"
@@ -45,18 +55,35 @@ canary() {
 }
 
 failed=0
-# expect <case> <fails|passes> <text>: the step's exit and a line its output must hold.
+cases=()
+wants_mode=()
+wants_text=()
+
+# start <case> <fails|passes> <text>: launch the real step in the background; check collects it later.
 expect() {
-  local code=0
-  canary "$1" || code=$?
-  if { [ "$2" = fails ] && [ "$code" -eq 0 ]; } || { [ "$2" = passes ] && [ "$code" -ne 0 ]; } ||
-    ! grep -qF -- "$3" "$work/$1.log"; then
-    echo "FAIL $1: want the step to $2 with '$3', got exit $code:"
-    grep -vE '^ +(next|unmapped|uncovered) ' "$work/$1.log" | sed 's/^/  /'
-    failed=1
-  else
-    echo "ok   $1"
-  fi
+  canary "$1" &
+  pids+=("$!")
+  cases+=("$1")
+  wants_mode+=("$2")
+  wants_text+=("$3")
+}
+
+collect() {
+  local i=0 code
+  while [ "$i" -lt "${#cases[@]}" ]; do
+    code=0
+    wait "${pids[$i]}" || code=$?
+    if { [ "${wants_mode[$i]}" = fails ] && [ "$code" -eq 0 ]; } ||
+      { [ "${wants_mode[$i]}" = passes ] && [ "$code" -ne 0 ]; } ||
+      ! grep -qF -- "${wants_text[$i]}" "$work/${cases[$i]}.log"; then
+      echo "FAIL ${cases[$i]}: want the step to ${wants_mode[$i]} with '${wants_text[$i]}', got exit $code:"
+      grep -vE '^ +(next|unmapped|uncovered) ' "$work/${cases[$i]}.log" | sed 's/^/  /'
+      failed=1
+    else
+      echo "ok   ${cases[$i]}"
+    fi
+    i=$((i + 1))
+  done
 }
 
 copy clean
@@ -103,4 +130,5 @@ plant "$work/store-tmpdir/tree/tests/fixtures/tally/.verilex/frame/launch" "$sto
 plant "$work/store-tmpdir/tree/internal/runner/runner.go" "$cleanup_frame" '[]string{"true"}'
 expect store-tmpdir fails "not directly under TALLY_STORES"
 
+collect
 [ "$failed" -eq 0 ] || { echo "canary-guards: a guard failed; reproduce with scripts/canary-guards"; exit 1; }

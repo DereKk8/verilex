@@ -7,13 +7,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// effectiveExecutable asks faccessat2 with AT_EACCESS. Without faccessat2 (Linux before 5.8, or a
-// seccomp filter that refuses it) the answer would be a mode-bit guess that misses ACLs and noexec
-// mounts, so it is an error instead.
-func effectiveExecutable(path string) (bool, error) {
+// effectiveExecutable asks faccessat2 with AT_EACCESS, which checks the calling thread's
+// effective identity and capabilities, as exec does. Without faccessat2 (Linux before 5.8, or a
+// seccomp filter that refuses it) it has no exact answer.
+func effectiveExecutable(path string) (ok, exact bool) {
 	err := unix.Faccessat2(unix.AT_FDCWD, path, unix.X_OK, unix.AT_EACCESS)
 	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EPERM) {
-		return false, fmt.Errorf("cannot check whether the effective user can execute %s: faccessat2: %w", path, err)
+		return false, false
 	}
-	return err == nil, nil
+	return err == nil, true
+}
+
+func unknownEffective(path string) error {
+	return fmt.Errorf("cannot check whether the effective user can execute %s: faccessat2 is unavailable", path)
 }

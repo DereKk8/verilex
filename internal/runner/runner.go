@@ -3,10 +3,12 @@ package runner
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io/fs"
 	"maps"
 	"math"
@@ -658,6 +660,24 @@ func cleanupIn(project dictionary.Project, record *Record, runDir *dirFD, stepID
 	if err != nil {
 		return err
 	}
+	p, err := patterns(project)
+	if err != nil {
+		return err
+	}
+	if earlier {
+		// An earlier attempt's teardown may have printed a secret that attempt never scanned;
+		// this teardown rewrites the evidence, so hold the leak first.
+		sub, openErr := runDir.openSubdir(evName)
+		if openErr == nil {
+			_, err = scanDir(sub, p, holdLeak(record, runDir, record.Run, "cleanup"))
+			sub.close()
+			if err != nil {
+				return err
+			}
+		} else if !errors.Is(openErr, fs.ErrNotExist) && !errors.Is(openErr, fs.ErrPermission) {
+			return openErr
+		}
+	}
 	blocked := ""
 	var evDir *dirFD
 	if !replaced {
@@ -709,10 +729,6 @@ func cleanupIn(project dictionary.Project, record *Record, runDir *dirFD, stepID
 	lingering := stopLeftovers(0, 0, "VERILEX_RUN="+record.owner())
 	if lingering != nil && !errors.Is(lingering, errLeftover) {
 		return lingering
-	}
-	p, err := patterns(project)
-	if err != nil {
-		return err
 	}
 	late, rescanErr := rescanFramesIn(record, runDir, stepIDs, p, earlier)
 	if rescanErr != nil && !replaced {
@@ -850,15 +866,17 @@ func privateCleanupDir(runPath, runID string) (string, *dirFD, error) {
 
 // rescanFramesIn scans again the evidence of every frame step that ran on the record's instance:
 // the record's own and those of the kept runs it continues, back to the launch. Every directory
-// and record is opened through handles without following links. It returns the cause of the first
-// secret or unreadable entry found, and records it on that frame step: in the record, or saved in
-// the kept run's own record. A leak an interrupted cleanup held is restored to its frame step,
+// and record is opened through handles without following links. It records each cause on its frame
+// step: in the record, or saved in the kept run's own record. It returns the first cause this scan
+// found, or, when it found none, the first one an earlier cleanup found. A leak an interrupted
+// cleanup held is restored to its frame step,
 // because that cleanup may have redacted the secret before it saved the frame's record. A cause a
 // cleanup by an older verilex saved on a kept run's frame step counts as found too, for the same
 // reason, and is held before the next frame step is scanned. A run fails every frame step it finds
 // a cause on, so a cause on a passing frame step is always a cleanup's. On a failed frame step it
 // may be one the kept run found while it ran and reported, so it counts only when a cleanup ran on
-// a run after that kept run without knowing it (see startCleanupIn).
+// a run after that kept run without knowing it, or the frame step's evidence changed since (see
+// startCleanupIn).
 func rescanFramesIn(record *Record, runDir *dirFD, stepIDs map[string]dirID, patterns []*regexp2.Regexp, earlier bool) (string, error) {
 	type frameKey struct{ run, step string }
 	held := map[frameKey]Scan{}
@@ -873,9 +891,15 @@ func rescanFramesIn(record *Record, runDir *dirFD, stepIDs map[string]dirID, pat
 	// cleaned lists, for each run from this one back that a cleanup ran on, the causes on failed
 	// frame steps that were there before it; nil when any cause may be that cleanup's.
 	cleaned := [][]HeldLeak{}
-	unknown := func(run, step string, s Scan) bool {
+	unknown := func(run, step string, s Scan, d *dirFD, evName string) bool {
+		if len(cleaned) == 0 {
+			return false
+		}
+		digest := evidenceDigestIn(d, evName)
 		for _, known := range cleaned {
-			if !slices.Contains(known, HeldLeak{run, step, s}) {
+			if !slices.ContainsFunc(known, func(h HeldLeak) bool {
+				return h.Run == run && h.Step == step && h.Scan == s && h.Digest != "" && h.Digest == digest
+			}) {
 				return true
 			}
 		}
@@ -886,11 +910,26 @@ func rescanFramesIn(record *Record, runDir *dirFD, stepIDs map[string]dirID, pat
 		cleaned = append(cleaned, record.Known)
 	}
 
-	first := ""
+	first, fresh := "", ""
 	check := func(d *dirFD, ids map[string]dirID, run string, frames []Frame, kept bool) (bool, error) {
 		changed := false
 		for i := range frames {
 			evName := filepath.Base(frames[i].Evidence)
+			stored := frames[i].Scan
+			passed := frames[i].Exit != nil && *frames[i].Exit == 0
+			// A cause an earlier cleanup saved on a kept frame step, newest first, then the leak an
+			// interrupted cleanup held. It is held before the scan, which can fail.
+			var earlierCause Scan
+			if kept && stored.Cause() != "" && (passed || unknown(run, frames[i].Step, stored, d, evName)) {
+				earlierCause = stored
+			} else if h, ok := held[frameKey{run, frames[i].Step}]; ok {
+				earlierCause = h
+			}
+			if earlierCause.Cause() != "" {
+				if err := holdCause(record, runDir, run, frames[i].Step, earlierCause); err != nil {
+					return false, err
+				}
+			}
 			var found Scan
 			sub, err := d.openSubdir(evName)
 			if err != nil {
@@ -916,12 +955,12 @@ func rescanFramesIn(record *Record, runDir *dirFD, stepIDs map[string]dirID, pat
 					return false, err
 				}
 			}
-			stored := frames[i].Scan
-			passed := frames[i].Exit != nil && *frames[i].Exit == 0
-			if h, ok := held[frameKey{run, frames[i].Step}]; found.Cause() == "" && ok {
-				found = h
-			} else if found.Cause() == "" && kept && stored.Cause() != "" && (passed || unknown(run, frames[i].Step, stored)) {
-				found = stored
+			if found.Cause() != "" {
+				if fresh == "" {
+					fresh = found.Cause()
+				}
+			} else {
+				found = earlierCause
 			}
 			if found.Cause() == "" {
 				continue
@@ -983,39 +1022,46 @@ func rescanFramesIn(record *Record, runDir *dirFD, stepIDs map[string]dirID, pat
 		}
 		previous = earlierRecord.Continues
 	}
+	if fresh != "" {
+		return fresh, nil
+	}
 	return first, nil
 }
 
 // startCleanupIn reports whether a cleanup ran on the record before this one. When none did, it
 // saves on the record, before cleanup creates its frame-cleanup directory, the causes the kept runs
-// it continues hold on failed frame steps: those the kept runs found while they ran. A retry of
-// this cleanup then counts only another cause there as late, such as one an older verilex's
-// cleanup saved after it redacted the secret.
+// it continues hold on failed frame steps (those the kept runs found while they ran), each with a
+// digest of the step's evidence. A retry of this cleanup then counts as late another cause there,
+// or the same cause in evidence that changed, such as a secret an older verilex's cleanup redacted.
+// A kept record it cannot read fails the cleanup before teardown, so no attempt runs without it.
 func startCleanupIn(record *Record, runDir *dirFD, replaced bool) (bool, error) {
 	if present(runDir, "frame-cleanup") {
 		return true, nil
 	}
 	known := []HeldLeak{}
 	if record.Continues != "" {
-		if runsDir, err := openDir(filepath.Dir(runDir.path)); err == nil {
-			for previous := record.Continues; previous != ""; {
-				earlierDir, err := runsDir.openSubdir(previous)
-				if err != nil {
-					break
-				}
-				earlier, err := readRecordIn(earlierDir, "run.json")
-				earlierDir.close()
-				if err != nil {
-					break
-				}
-				for _, f := range earlier.Frame {
-					if f.Cause() != "" && (f.Exit == nil || *f.Exit != 0) {
-						known = append(known, HeldLeak{earlier.Run, f.Step, f.Scan})
-					}
-				}
-				previous = earlier.Continues
+		runsDir, err := openDir(filepath.Dir(runDir.path))
+		if err != nil {
+			return false, err
+		}
+		defer runsDir.close()
+		for previous := record.Continues; previous != ""; {
+			earlierDir, err := runsDir.openSubdir(previous)
+			if err != nil {
+				return false, err
 			}
-			runsDir.close()
+			earlier, err := readRecordIn(earlierDir, "run.json")
+			if err != nil {
+				earlierDir.close()
+				return false, err
+			}
+			for _, f := range earlier.Frame {
+				if f.Cause() != "" && (f.Exit == nil || *f.Exit != 0) {
+					known = append(known, HeldLeak{Run: earlier.Run, Step: f.Step, Scan: f.Scan, Digest: evidenceDigestIn(earlierDir, filepath.Base(f.Evidence))})
+				}
+			}
+			earlierDir.close()
+			previous = earlier.Continues
 		}
 	}
 	if len(known) == 0 || slices.Equal(known, record.Known) {
@@ -1062,7 +1108,7 @@ func holdCause(record *Record, runDir *dirFD, run, step string, found Scan) erro
 		if idx < 0 {
 			record.Held = append(record.Held, HeldLeak{Run: run, Step: step, Scan: found})
 			changed = true
-		} else if record.Held[idx].Cause() == "" {
+		} else if record.Held[idx].Scan != found {
 			record.Held[idx].Scan = found
 			changed = true
 		}
@@ -1136,4 +1182,71 @@ func exitText(code *int) string {
 		return "None"
 	}
 	return fmt.Sprint(*code)
+}
+
+// evidenceDigestIn is a digest of the names, link targets and contents in the frame step's
+// evidence folder name inside parent, read through handles without following links, or "" when it
+// cannot be read whole. It matches the digest an earlier verilex took by path.
+func evidenceDigestIn(parent *dirFD, name string) string {
+	sub, err := parent.openSubdir(name)
+	if err != nil {
+		return ""
+	}
+	defer sub.close()
+	h := sha256.New()
+	if !digestTree(sub, ".", h) {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// digestTree adds dir, then each entry under it in name order, depth first, to h.
+func digestTree(dir *dirFD, rel string, h hash.Hash) bool {
+	fmt.Fprintf(h, "%q %v\n", rel, fs.ModeDir)
+	entries, err := dir.readDir()
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		path := filepath.Join(rel, name)
+		st, err := dir.lstat(name)
+		if err != nil {
+			return false
+		}
+		switch uint32(st.Mode) & unix.S_IFMT {
+		case unix.S_IFDIR:
+			sub, err := dir.openSubdir(name)
+			if err != nil {
+				return false
+			}
+			ok := digestTree(sub, path, h)
+			sub.close()
+			if !ok {
+				return false
+			}
+		case unix.S_IFLNK:
+			target, err := dir.readlink(name)
+			if err != nil {
+				return false
+			}
+			fmt.Fprintf(h, "%q %v\n%q\n", path, fs.ModeSymlink, target)
+		case unix.S_IFREG:
+			data, err := dir.readFileNoFollow(name)
+			if err != nil {
+				return false
+			}
+			fmt.Fprintf(h, "%q %v\n%d\n", path, fs.FileMode(0), len(data))
+			h.Write(data)
+		case unix.S_IFIFO:
+			fmt.Fprintf(h, "%q %v\n", path, fs.ModeNamedPipe)
+		case unix.S_IFSOCK:
+			fmt.Fprintf(h, "%q %v\n", path, fs.ModeSocket)
+		case unix.S_IFCHR:
+			fmt.Fprintf(h, "%q %v\n", path, fs.ModeDevice|fs.ModeCharDevice)
+		default:
+			fmt.Fprintf(h, "%q %v\n", path, fs.ModeDevice)
+		}
+	}
+	return true
 }

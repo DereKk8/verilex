@@ -30,6 +30,10 @@ type HeldLeak struct {
 	Run  string `json:"run"`
 	Step string `json:"step"`
 	Scan
+	// Digest is, on a Known entry, a digest of the frame step's evidence when cleanup first
+	// started; a cleanup that changed it since, such as an older verilex's redaction, makes the
+	// cause count as late.
+	Digest string `json:"digest,omitempty"`
 }
 
 // ClaimRunFormat is the claim-run JSON contract. A different value is a breaking change.

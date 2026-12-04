@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -157,18 +158,21 @@ func TestRelativeChangedPathResolvesAgainstProject(t *testing.T) {
 	})
 }
 
-// Bits git does not record leave the admitted digests and the proof stamps alone.
-// 0700 still has the owner execute bit. 0654 has only the group execute bit.
-// A directory mode is not recorded at all.
+// Bits git does not record leave the admitted digests and the proof stamps alone when no
+// execute bit changes. 0700 keeps the owner execute bit, and directory modes are ignored.
+// Group or other execute bits without owner execute (0654, 0645) stay in the digest because
+// root or a non-owner can execute the file, so they drift and force a live run.
 func TestUntrackedPermissionBitsKeepDigestsAndSkip(t *testing.T) {
 	cases := []struct {
-		name string
-		path string
-		mode os.FileMode
+		name  string
+		path  string
+		mode  os.FileMode
+		drift bool
 	}{
-		{"file 0700", filepath.Join(".verilex", "words", "item-stored", "run"), 0o700},
-		{"directory 0700", filepath.Join(".verilex", "words", "item-stored"), 0o700},
-		{"group execute only", filepath.Join(".verilex", "words", "item-stored", "word.md"), 0o654},
+		{"file 0700", filepath.Join(".verilex", "words", "item-stored", "run"), 0o700, false},
+		{"directory 0700", filepath.Join(".verilex", "words", "item-stored"), 0o700, false},
+		{"group execute only", filepath.Join(".verilex", "words", "item-stored", "word.md"), 0o654, true},
+		{"other execute only", filepath.Join(".verilex", "words", "item-stored", "word.md"), 0o645, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -183,13 +187,123 @@ func TestUntrackedPermissionBitsKeepDigestsAndSkip(t *testing.T) {
 			if err := os.Chmod(filepath.Join(root, c.path), c.mode); err != nil {
 				t.Fatal(err)
 			}
-			equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (3 admitted)\n")
-			equal(t, verilex(t, root, nil, "plan", chain).stdout, beforePlan)
+			if !c.drift {
+				equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (3 admitted)\n")
+				equal(t, verilex(t, root, nil, "plan", chain).stdout, beforePlan)
+				afterRun := verilex(t, root, nil, "run", "--json", chain)
+				equal(t, afterRun.code, 0)
+				equal(t, stampsOf(t, afterRun.stdout), beforeStamps)
+				return
+			}
+			equal(t, verilex(t, root, nil, "check").stdout, "check: 1 of 3 admitted drift-suspect; they always run\n  item-stored: the word's files changed since onboarding\n")
+			equal(t, verilex(t, root, nil, "plan", chain).stdout, "plan: skip 0, run 3; item-stored apple: word changed\n")
 			afterRun := verilex(t, root, nil, "run", "--json", chain)
 			equal(t, afterRun.code, 0)
-			equal(t, stampsOf(t, afterRun.stdout), beforeStamps)
+			var rec runner.Record
+			if err := json.Unmarshal([]byte(afterRun.stdout), &rec); err != nil {
+				t.Fatal(err)
+			}
+			equal(t, rec.Skipped, false)
+			equal(t, rec.Rerun, "item-stored apple: word changed")
+			if stampNamed(t, stampsOf(t, afterRun.stdout), "item-stored") == stampNamed(t, beforeStamps, "item-stored") {
+				t.Fatalf("item-stored stamp unchanged at %s", stampNamed(t, beforeStamps, "item-stored"))
+			}
 		})
 	}
+}
+
+// mapRootUser skips the test unless unshare --map-root-user can run as uid 0 in a user
+// namespace, as a container's root does. The Linux CI runner allows it, so a failed probe
+// fails the test there instead of skipping.
+func mapRootUser(t *testing.T) {
+	t.Helper()
+	err := exec.Command("unshare", "--map-root-user", "true").Run()
+	if err == nil {
+		return
+	}
+	if runtime.GOOS == "linux" && os.Getenv("GITHUB_ACTIONS") == "true" {
+		t.Fatalf("unshare --map-root-user failed on the CI runner: %v", err)
+	}
+	t.Skipf("unshare --map-root-user unavailable here (%v)", err)
+}
+
+func verilexAsRoot(t *testing.T, root string, args ...string) output {
+	t.Helper()
+	cmd, stdout, stderr := command(root, nil, args...)
+	unsharePath, err := exec.LookPath("unshare")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped := append([]string{"unshare", "--map-root-user", cmd.Path}, cmd.Args[1:]...)
+	cmd.Path = unsharePath
+	cmd.Args = wrapped
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return (&process{cmd, stdout, stderr}).wait(t)
+}
+
+// A green recorded while a file has group execute without owner execute (0654) must not be
+// reused after chmod 0644 removes that execute bit: as root or a non-owner, the product
+// binary was executable at 0654 and fails to execute at 0644.
+func TestGroupExecuteGreenNotReusedAfterChmod0644(t *testing.T) {
+	t.Run("word file", func(t *testing.T) {
+		root := admittedSkippingCheckout(t)
+		contract := filepath.Join(root, ".verilex", "words", "item-stored", "word.md")
+		if err := os.Chmod(contract, 0o654); err != nil {
+			t.Fatal(err)
+		}
+		admitted(t, root, "item-stored")
+		used(t, root, chain)
+		planAt0654 := verilex(t, root, nil, "plan", chain).stdout
+		if !strings.HasPrefix(planAt0654, "plan: skip 3, run 0\n") {
+			t.Fatalf("plan at 0654: %q", planAt0654)
+		}
+
+		if err := os.Chmod(contract, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, verilex(t, root, nil, "check").stdout, "check: 1 of 3 admitted drift-suspect; they always run\n  item-stored: the word's files changed since onboarding\n")
+		equal(t, verilex(t, root, nil, "plan", chain).stdout, "plan: skip 0, run 3; item-stored apple: word changed\n")
+		after := verilex(t, root, nil, "run", "--json", chain)
+		equal(t, after.code, 0)
+		var rec runner.Record
+		if err := json.Unmarshal([]byte(after.stdout), &rec); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, rec.Skipped, false)
+		equal(t, rec.Rerun, "item-stored apple: word changed")
+	})
+
+	t.Run("input binary as root", func(t *testing.T) {
+		mapRootUser(t)
+		root := admittedSkippingCheckout(t)
+		tallyBin := filepath.Join(root, "bin", "tally")
+		if err := os.Chmod(tallyBin, 0o654); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(tallyBin, 0o755) })
+
+		live := verilexAsRoot(t, root, "run", "--json", chain)
+		equal(t, live.code, 0)
+		var rec runner.Record
+		if err := json.Unmarshal([]byte(live.stdout), &rec); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, rec.Skipped, false)
+		planAt0654 := verilexAsRoot(t, root, "plan", chain).stdout
+		if !strings.HasPrefix(planAt0654, "plan: skip 3, run 0\n") {
+			t.Fatalf("root plan at 0654: %q", planAt0654)
+		}
+
+		if err := os.Chmod(tallyBin, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, verilexAsRoot(t, root, "plan", chain).stdout, "plan: skip 0, run 3; store-open: input bin/tally changed\n")
+		after := verilexAsRoot(t, root, "run", chain)
+		equal(t, after.code, 2)
+		contains(t, after.stdout, "inconclusive:")
+	})
 }
 
 // Removing the owner execute bit from a file git recorded as executable changes the

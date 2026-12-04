@@ -65,6 +65,7 @@ func storeOf(root, id string) string {
 // run drives, takes over or tears down an instance another run holds, and one run's cleanup
 // leaves every other run's instance alone.
 func TestConcurrentRunsEachDriveOnlyTheirOwnInstance(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	addHeldWord(t, root)
 	holding := t.TempDir()
@@ -147,6 +148,7 @@ func TestConcurrentRunsEachDriveOnlyTheirOwnInstance(t *testing.T) {
 // Rule: a kept instance goes to exactly one continuing run. Every other attempt to take it over
 // is refused before anything starts and leaves no run behind.
 func TestKeptInstanceGoesToExactlyOneContinuingRun(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	kept := green(t, root, nil, chain, "--keep")
 	// Planning on a kept instance takes nothing over, so concurrent plans never refuse each other.
@@ -198,6 +200,7 @@ func TestKeptInstanceGoesToExactlyOneContinuingRun(t *testing.T) {
 // Liveness is the run's own process, not its record: once a run dies mid-chain, its instance is
 // nobody's, and `verilex cleanup` may tear it down.
 func TestCleanupTearsDownTheInstanceOfARunThatDied(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	addHeldWord(t, root)
 	holding := t.TempDir()

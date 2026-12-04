@@ -3,7 +3,6 @@ package runner
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -120,7 +119,10 @@ func Kept(project dictionary.Project, id string) (*Record, error) {
 		return nil, fmt.Errorf("%s never launched an instance", id)
 	case len(record.History) < len(live(record.Words)):
 		return nil, fmt.Errorf("%s records no history of what drove its instance; run without --continue", id)
-	case !dictionary.Executable(project.Frame("refresh")):
+	}
+	if ok, err := dictionary.Executable(project.Frame("refresh")); err != nil {
+		return nil, err
+	} else if !ok {
 		return nil, fmt.Errorf("missing executable frame step %s; --continue needs it", project.Frame("refresh"))
 	}
 	return &record, nil
@@ -148,7 +150,7 @@ const holdWait = 500 * time.Millisecond
 // read a run never refuse one another.
 func hold(project dictionary.Project, id string, mode int) (record Record, release func(), err error) {
 	dir := filepath.Join(RunsDir(project), id)
-	info, err := os.Stat(filepath.Join(dir, "run.json"))
+	info, err := inDirectory(dir, "run.json")
 	if id == "" || filepath.Base(id) != id || id == "." || id == ".." || err != nil || info.IsDir() {
 		return record, nil, fmt.Errorf("%s is not a run of %s", id, project.Name)
 	}

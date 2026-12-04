@@ -137,7 +137,7 @@ func (ix Index) PlanClaims(p dictionary.Project, derived, named, changes []strin
 	}
 	if len(plan.Selected) == 0 {
 		plan.Gaps = ix.gapsOf(hit, nil)
-		plan.Inconclusive = "no claim covers this change; fall back to the product verify skill"
+		plan.Inconclusive = "no claim covers this change" + relativeUnmapped(p.Root, plan.Gaps.Unmapped) + "; fall back to the product verify skill"
 		if len(plan.Unclaimed) > 0 {
 			plan.Inconclusive = strings.Join(plan.Unclaimed, ", ") + " proves no claim and the diff touched it; fall back to the product verify skill"
 		}

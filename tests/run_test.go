@@ -578,6 +578,33 @@ printf '"}\n'
 	contains(t, done.stdout, "  inconclusive  store-glanced: "+reason+"\n")
 }
 
+// A link to a procfs file, which reports no size and cannot seek to its end, is scanned like any
+// file: the scan goes on to the files after it, and a word whose evidence holds no secret stays
+// green (issue #177, ZT S5).
+func TestLinkToProcfsFileInEvidenceIsScanned(t *testing.T) {
+	if _, err := os.Stat("/proc/version"); err != nil {
+		t.Skip("no procfs")
+	}
+	root := product(t)
+	addWord(t, root, "store-glanced", `ln -s /proc/version "$VERILEX_EVIDENCE/a-version"
+printf 'ghp_%s\n' "$(printf 'a%.0s' $(seq 36))" > "$VERILEX_EVIDENCE/z.log"
+echo '{"verdict": "pass", "observation": "fine"}'
+`)
+	done := verilex(t, root, nil, "run", "store-open | store-glanced")
+	contains(t, done.stdout, "  inconclusive  store-glanced: secret pattern in evidence z.log\n")
+	equal(t, done.code, 2)
+	record := lastRun(t, root)
+	equal(t, read(t, filepath.Join(record.Words[1].Evidence, "z.log")), "[redacted]\n")
+
+	root = product(t)
+	addWord(t, root, "store-glanced", `ln -s /proc/cpuinfo "$VERILEX_EVIDENCE/cpuinfo"
+echo '{"verdict": "pass", "observation": "fine"}'
+`)
+	done = verilex(t, root, nil, "run", "store-open | store-glanced")
+	equal(t, done.code, 0)
+	contains(t, done.stdout, "green: 2 green")
+}
+
 // A word may leave a read-only directory in its evidence: verilex still redacts the secret
 // there, names the leak, and gives the directory its mode back.
 func TestEvidenceRedactionInReadOnlyDirectory(t *testing.T) {

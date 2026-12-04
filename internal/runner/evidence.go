@@ -277,7 +277,7 @@ func scanFile(path string, entry fs.DirEntry, patterns secrets, redacting func()
 		return false, false, err
 	}
 	defer f.Close()
-	found, err := patterns.find(f)
+	found, err := patterns.find(f, info.Size())
 	if err != nil || !found.found() {
 		return false, found.large, err
 	}

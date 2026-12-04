@@ -129,12 +129,13 @@ func (f finding) found() bool { return f.whole || len(f.spans) > 0 }
 // not UTF-8 match as U+FFFD and are kept outside a match. The patterns also run on the text with
 // its JSON escapes decoded, as decoding would show it, so a token written as ghp\u005f... is found
 // in any file and in a report verilex cannot decode whole, and a match spans the escapes it covers.
-func (s secrets) find(r io.ReadSeeker) (finding, error) {
+// size is the text's length as its file reports it, only to size the buffers: a procfs file
+// reports 0 and cannot seek to its end, so the scan never asks the text itself.
+func (s secrets) find(r io.ReadSeeker, size int64) (finding, error) {
 	f := finding{}
-	// A text has no more runes than bytes, so its length bounds the window it needs.
-	length, err := r.Seek(0, io.SeekEnd)
-	if err != nil {
-		return f, err
+	length := int64(64 << 10)
+	if size > 0 {
+		length = size
 	}
 	escaped, chunk := false, make([]byte, max(escapeMax, min(64<<10, length)))
 	for _, unescape := range []bool{false, true} {
@@ -436,7 +437,7 @@ func (d *decoder) next() (rune, int64, error) {
 // match of no text marks a secret whose extent is unknown, so the whole of data is replaced, and so
 // is data too large for the project patterns.
 func redact(data []byte, s secrets) ([]byte, error) {
-	f, err := s.find(bytes.NewReader(data))
+	f, err := s.find(bytes.NewReader(data), int64(len(data)))
 	if err != nil || !f.found() && !f.large {
 		return nil, err
 	}

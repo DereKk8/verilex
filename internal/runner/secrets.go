@@ -102,9 +102,10 @@ func patterns(project dictionary.Project) (secrets, error) {
 // tooLarge reports whether a text of n bytes is too large for the project patterns.
 func (s secrets) tooLarge(n int64) bool { return len(s.project) > 0 && n > projectCap }
 
-// unchecked names the project patterns a text over projectCap is not scanned for.
+// unchecked names the project patterns a text over projectCap is not scanned for, by their place
+// in secret_patterns: a pattern may be the secret itself, written literally.
 func (s secrets) unchecked() string {
-	name := "project secret pattern " + strconv.Quote(s.project[0].String())
+	name := "project secret_patterns[0]"
 	if more := len(s.project) - 1; more > 0 {
 		name += fmt.Sprintf(" and %d more", more)
 	}

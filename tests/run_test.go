@@ -571,11 +571,43 @@ printf '"}\n'
 `)
 	done := verilex(t, root, nil, "run", "store-open | store-glanced")
 	equal(t, done.code, 2)
-	reason := `cannot scan evidence big.log for project secret pattern "NEVER-[0-9]+": over the 16 MiB cap`
+	reason := `cannot scan evidence big.log for project secret_patterns[0]: over the 16 MiB cap`
 	word := lastRun(t, root).Words[1]
 	equal(t, word.Reason, any(reason))
 	equal(t, word.Observation, any("[redacted]"))
 	contains(t, done.stdout, "  inconclusive  store-glanced: "+reason+"\n")
+}
+
+// The over-cap reason names a project pattern by its place in the list, because a pattern may be
+// the secret itself, written literally: it reaches no output, run record or usage ledger (issue
+// #177, ZT S3).
+func TestOverTheCapReasonNeverQuotesAProjectPattern(t *testing.T) {
+	root := product(t)
+	write(t, filepath.Join(root, ".verilex", "config.yaml"), "project: tally\nsecret_patterns: ['ZT-CAP-SECRET-177', 'OTHER-[0-9]+']\n", 0644)
+	addWord(t, root, "store-glanced", `head -c 17000000 /dev/zero | tr '\0' x > "$VERILEX_EVIDENCE/big.log"
+echo '{"verdict": "pass", "observation": "fine"}'
+`)
+	done := verilex(t, root, nil, "run", "store-open | store-glanced")
+	equal(t, done.code, 2)
+	contains(t, done.stdout, "  inconclusive  store-glanced: cannot scan evidence big.log for project secret_patterns[0] and 1 more: over the 16 MiB cap\n")
+	state := filepath.Join(filepath.Dir(root), "state")
+	err := filepath.WalkDir(state, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || entry.Name() == "big.log" {
+			return err
+		}
+		if strings.Contains(read(t, path), "ZT-CAP-SECRET-177") {
+			t.Errorf("%s holds the project pattern", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{done.stdout, done.stderr} {
+		if strings.Contains(text, "ZT-CAP-SECRET-177") {
+			t.Fatalf("output holds the project pattern: %q", text)
+		}
+	}
 }
 
 // A link to a procfs file, which reports no size and cannot seek to its end, is scanned like any

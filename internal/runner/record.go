@@ -3,8 +3,10 @@ package runner
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
@@ -205,7 +207,25 @@ func Save(dir string, record *Record) error {
 	if err != nil {
 		return err
 	}
-	return swap(filepath.Join(dir, "run.json"), append(data, '\n'), 0600)
+	// A word may plant a link at the temp record: remove it, and never open through one.
+	tmp := filepath.Join(dir, "run.json.tmp")
+	if info, err := os.Lstat(tmp); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		if err = os.Remove(tmp); err != nil {
+			return err
+		}
+	}
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(data, '\n'))
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(dir, "run.json"))
 }
 
 func ReadRecord(path string) (Record, error) {

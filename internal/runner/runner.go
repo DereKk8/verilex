@@ -547,7 +547,15 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 		}
 		evidence = filepath.Join(moved, "frame-cleanup")
 	}
-	code, err := execute([]string{project.Frame("cleanup")}, evidence, environment(project, record, evidence, env), frameTimeout, "", false)
+	step := record
+	if moved != "" {
+		// Python's bytecode goes to the new folder too, never through the link.
+		copied := *record
+		copied.Dir = moved
+		step = &copied
+		defer os.RemoveAll(copied.pycache())
+	}
+	code, err := execute([]string{project.Frame("cleanup")}, evidence, environment(project, step, evidence, env), frameTimeout, "", false)
 	if err != nil {
 		return err
 	}
@@ -686,6 +694,10 @@ func holdLeak(record *Record, dir string) func(Scan) error {
 		}
 		record.Late = found.Cause()
 		record.Verdict, record.Reason = ptr(verdict.Inconclusive), ptr(record.Late)
+		if _, err := realDirectory(dir); err != nil {
+			// A word replaced the run directory: no record can be saved, and none is left to retry.
+			return nil
+		}
 		return Save(dir, record)
 	}
 }

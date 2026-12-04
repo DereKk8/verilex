@@ -348,6 +348,9 @@ type nsIdentity struct {
 	// effectiveOnly sets only the effective user and group, so the real identity stays root, as
 	// under a set-user-ID wrapper.
 	effectiveOnly bool
+	// dacOverride gives the identity an inherited and ambient CAP_DAC_OVERRIDE, as a launcher or
+	// container may, so it can execute a file with any execute bit set.
+	dacOverride bool
 }
 
 // runAsIdentity runs the copied verilex binary inside a subordinate user namespace as id.
@@ -370,8 +373,11 @@ func runAsIdentity(t *testing.T, base string, id nsIdentity, args ...string) out
 		nsArgs = append(nsArgs, "setpriv",
 			fmt.Sprintf("--reuid=%d", id.uid),
 			fmt.Sprintf("--regid=%d", id.gid),
-			fmt.Sprintf("--groups=%d", id.gid),
-			"--", bin)
+			fmt.Sprintf("--groups=%d", id.gid))
+		if id.dacOverride {
+			nsArgs = append(nsArgs, "--inh-caps=+dac_override", "--ambient-caps=+dac_override")
+		}
+		nsArgs = append(nsArgs, "--", bin)
 	}
 	nsArgs = append(nsArgs, args...)
 	cmd := exec.Command("unshare", nsArgs...)
@@ -640,7 +646,7 @@ func TestExecuteBitChangesAcrossIdentitiesNeverReuseGreen(t *testing.T) {
 	// bin/tally as the group member. A green root recorded at 0765, where root can execute and
 	// the group member cannot, must not be reused; at 0775 both can, so it is. Issue #166.
 	t.Run("effective user other than the real user", func(t *testing.T) {
-		effective := nsIdentity{"effective group member", 1002, 1500, true}
+		effective := nsIdentity{name: "effective group member", uid: 1002, gid: 1500, effectiveOnly: true}
 		for _, c := range []struct {
 			mode os.FileMode
 			plan string
@@ -661,12 +667,36 @@ func TestExecuteBitChangesAcrossIdentitiesNeverReuseGreen(t *testing.T) {
 			}
 			if c.mode == 0o765 {
 				run := runAsIdentity(t, base, effective, "run", chain)
-				if strings.Contains(run.stdout, "skipped") {
-					t.Fatalf("the effective group member reused root's green: %q", run.stdout)
-				}
+				equal(t, run.code, 2)
+				contains(t, run.stdout, "inconclusive:")
 			}
 			openShared()
 		}
+	})
+
+	// access(2) drops capabilities for a caller that is not root, so a green recorded with an
+	// ambient CAP_DAC_OVERRIDE must not be reused by the same user without it. bin/tally is root's
+	// at 0744: the owner identity can execute it only with the capability. Issue #172.
+	t.Run("capability lost by the same user", func(t *testing.T) {
+		capable := nsIdentity{name: "owner with CAP_DAC_OVERRIDE", uid: 1001, gid: 1500, dacOverride: true}
+		nsExec(t, "rm", "-rf", filepath.Join(base, "state", "tally", "ledger"))
+		nsExec(t, "chown", "0:0", tallyBin)
+		t.Cleanup(func() { nsExec(t, "chown", "1001:1500", tallyBin) })
+		setMode(tallyBin, 0o744)
+		openShared()
+		got := runAsIdentity(t, base, capable, "run", chain)
+		equal(t, got.code, 0)
+		contains(t, got.stdout, "green: 3 green")
+		openShared()
+		if plan := runAsIdentity(t, base, capable, "plan", chain).stdout; !strings.HasPrefix(plan, "plan: skip 3, run 0\n") {
+			t.Fatalf("the capable owner does not reuse its own green: %q", plan)
+		}
+		equal(t, runAsIdentity(t, base, owner, "plan", chain).stdout,
+			"plan: skip 0, run 3; store-open: input bin/tally changed\n")
+		run := runAsIdentity(t, base, owner, "run", chain)
+		equal(t, run.code, 2)
+		contains(t, run.stdout, "inconclusive:")
+		openShared()
 	})
 
 	// Shared binding (frame/refresh): removing group execute changes the group member's frame stamp.

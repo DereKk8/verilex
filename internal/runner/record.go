@@ -20,6 +20,15 @@ type Frame struct {
 	Scan
 }
 
+// HeldLeak records the frame step whose late leak cleanup held before redacting it, so a retry
+// after an interruption still attributes the leak to that frame step even when its record was not
+// saved.
+type HeldLeak struct {
+	Run  string `json:"run"`
+	Step string `json:"step"`
+	Scan
+}
+
 // ClaimRunFormat is the claim-run JSON contract. A different value is a breaking change.
 const ClaimRunFormat = "verilex-claim-run-1"
 
@@ -165,6 +174,14 @@ type Record struct {
 	// saves it, with the run inconclusive, before it redacts the secret, so a cleanup retried
 	// after an interruption still knows of the leak.
 	Late string `json:"late,omitempty"`
+	// Held records each frame step whose late leak cleanup held before redacting it, so a retry
+	// after a kill, a scan error or a failed kept-record save still records the leak on that frame.
+	Held []HeldLeak `json:"held,omitempty"`
+	// Known lists the causes the kept runs this run continues held on failed frame steps when
+	// this verilex first started to clean the run up, before any cleanup had run on it. A cleanup
+	// by an older verilex saved a late leak only on the kept run's frame step, so a retry counts a
+	// cause on a failed frame step as late unless it is known (see rescanFrames).
+	Known []HeldLeak `json:"known,omitempty"`
 }
 
 // StateHome is verilex's state directory: VERILEX_HOME when it is set, ~/.local/state/verilex otherwise.

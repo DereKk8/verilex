@@ -60,3 +60,143 @@ func TestScanHoldsTheLeakBeforeItRedacts(t *testing.T) {
 		t.Fatalf("got %+v %v, held %q", found, err, held)
 	}
 }
+
+// A scan whose hold fails stops before it renames an entry whose name holds a secret, and when
+// the hold succeeds it is called once before the rename. Issue #140 (B1 m5).
+func TestScanHoldsBeforeRenamingSecretName(t *testing.T) {
+	p, err := patterns(dictionary.Project{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretName := "late-ghp_" + strings.Repeat("A", 36) + ".log"
+	redactedName := "late-[redacted].log"
+
+	t.Run("hold fails", func(t *testing.T) {
+		dir := t.TempDir()
+		secretPath := filepath.Join(dir, secretName)
+		if err := os.WriteFile(secretPath, []byte("clean\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		_, err := scan(dir, p, func(found Scan) error {
+			calls++
+			if found.Leak != redactedName {
+				t.Errorf("hold got leak %q, want %q", found.Leak, redactedName)
+			}
+			return &fs.PathError{Op: "open", Path: "run.json.tmp", Err: fs.ErrPermission}
+		})
+		if err == nil || !strings.Contains(err.Error(), "run.json.tmp") || calls != 1 {
+			t.Fatalf("got %v after %d holds, want the hold's error after one", err, calls)
+		}
+		if _, statErr := os.Lstat(secretPath); statErr != nil {
+			t.Fatalf("entry was renamed although its leak was not held: %v", statErr)
+		}
+		if _, statErr := os.Lstat(filepath.Join(dir, redactedName)); !os.IsNotExist(statErr) {
+			t.Fatalf("redacted name appeared although the hold failed: %v", statErr)
+		}
+	})
+
+	t.Run("hold succeeds before rename", func(t *testing.T) {
+		dir := t.TempDir()
+		secretPath := filepath.Join(dir, secretName)
+		if err := os.WriteFile(secretPath, []byte("clean\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		heldBeforeRename := false
+		calls := 0
+		found, err := scan(dir, p, func(found Scan) error {
+			calls++
+			_, statErr := os.Lstat(secretPath)
+			heldBeforeRename = statErr == nil && found.Leak == redactedName
+			return nil
+		})
+		if err != nil || found.Leak != redactedName || calls != 1 || !heldBeforeRename {
+			t.Fatalf("got %+v %v (calls=%d, heldBeforeRename=%v)", found, err, calls, heldBeforeRename)
+		}
+		if _, statErr := os.Lstat(filepath.Join(dir, redactedName)); statErr != nil {
+			t.Fatalf("entry was not renamed after hold succeeded: %v", statErr)
+		}
+	})
+}
+
+// A scan whose hold fails stops before it replaces a symlink whose target path or content holds
+// a secret, and when the hold succeeds it is called once before replacing the link. Issue #140 (B1 m6).
+func TestScanHoldsBeforeReplacingSecretLink(t *testing.T) {
+	p, err := patterns(dictionary.Project{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretTarget := "/nonexistent/ghp_" + strings.Repeat("A", 36)
+
+	t.Run("target path hold fails", func(t *testing.T) {
+		dir := t.TempDir()
+		link := filepath.Join(dir, "late-link")
+		if err := os.Symlink(secretTarget, link); err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		_, err := scan(dir, p, func(found Scan) error {
+			calls++
+			if found.Leak != "late-link" {
+				t.Errorf("hold got leak %q, want %q", found.Leak, "late-link")
+			}
+			return &fs.PathError{Op: "open", Path: "run.json.tmp", Err: fs.ErrPermission}
+		})
+		if err == nil || !strings.Contains(err.Error(), "run.json.tmp") || calls != 1 {
+			t.Fatalf("got %v after %d holds, want the hold's error after one", err, calls)
+		}
+		if target, readErr := os.Readlink(link); readErr != nil || target != secretTarget {
+			t.Fatalf("link changed although its leak was not held: target=%q err=%v", target, readErr)
+		}
+	})
+
+	t.Run("target path hold succeeds before replace", func(t *testing.T) {
+		dir := t.TempDir()
+		link := filepath.Join(dir, "late-link")
+		if err := os.Symlink(secretTarget, link); err != nil {
+			t.Fatal(err)
+		}
+		heldBeforeReplace := false
+		calls := 0
+		found, err := scan(dir, p, func(found Scan) error {
+			calls++
+			target, readErr := os.Readlink(link)
+			heldBeforeReplace = readErr == nil && target == secretTarget && found.Leak == "late-link"
+			return nil
+		})
+		if err != nil || found.Leak != "late-link" || calls != 1 || !heldBeforeReplace {
+			t.Fatalf("got %+v %v (calls=%d, heldBeforeReplace=%v)", found, err, calls, heldBeforeReplace)
+		}
+		info, statErr := os.Lstat(link)
+		if statErr != nil || info.Mode()&fs.ModeSymlink != 0 {
+			t.Fatalf("link was not replaced by a regular file: info=%v err=%v", info, statErr)
+		}
+		if data, _ := os.ReadFile(link); string(data) != redacted {
+			t.Fatalf("replaced link holds %q, want %q", data, redacted)
+		}
+	})
+
+	t.Run("target content hold fails", func(t *testing.T) {
+		outside := t.TempDir()
+		secretFile := filepath.Join(outside, "secret.txt")
+		if err := os.WriteFile(secretFile, []byte("late ghp_"+strings.Repeat("B", 36)+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		link := filepath.Join(dir, "content-link")
+		if err := os.Symlink(secretFile, link); err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		_, err := scan(dir, p, func(found Scan) error {
+			calls++
+			return &fs.PathError{Op: "open", Path: "run.json.tmp", Err: fs.ErrPermission}
+		})
+		if err == nil || !strings.Contains(err.Error(), "run.json.tmp") || calls != 1 {
+			t.Fatalf("got %v after %d holds, want the hold's error after one", err, calls)
+		}
+		if target, readErr := os.Readlink(link); readErr != nil || target != secretFile {
+			t.Fatalf("content link changed although its leak was not held: target=%q err=%v", target, readErr)
+		}
+	})
+}

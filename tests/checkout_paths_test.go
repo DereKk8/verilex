@@ -351,6 +351,9 @@ type nsIdentity struct {
 	// dacOverride gives the identity an inherited and ambient CAP_DAC_OVERRIDE, as a launcher or
 	// container may, so it can execute a file with any execute bit set.
 	dacOverride bool
+	// noFaccessat2 runs verilex under tests/testdata/nofaccessat2, so faccessat2 fails with
+	// ENOSYS as on Linux before 5.8 or under a container runtime's seccomp filter.
+	noFaccessat2 bool
 }
 
 // runAsIdentity runs the copied verilex binary inside a subordinate user namespace as id.
@@ -377,7 +380,11 @@ func runAsIdentity(t *testing.T, base string, id nsIdentity, args ...string) out
 		if id.dacOverride {
 			nsArgs = append(nsArgs, "--inh-caps=+dac_override", "--ambient-caps=+dac_override")
 		}
-		nsArgs = append(nsArgs, "--", bin)
+		nsArgs = append(nsArgs, "--")
+		if id.noFaccessat2 {
+			nsArgs = append(nsArgs, filepath.Join(base, "nofaccessat2"))
+		}
+		nsArgs = append(nsArgs, bin)
 	}
 	nsArgs = append(nsArgs, args...)
 	cmd := exec.Command("unshare", nsArgs...)
@@ -699,6 +706,34 @@ func TestExecuteBitChangesAcrossIdentitiesNeverReuseGreen(t *testing.T) {
 		openShared()
 	})
 
+	// Without faccessat2, access(2) is the only check, and it drops capabilities for a caller
+	// that is not root. So a capable call must refuse rather than record a green that the same
+	// user without the capability would reuse. Issue #184 (S1).
+	t.Run("capability lost without faccessat2", func(t *testing.T) {
+		build := exec.Command("go", "build", "-o", filepath.Join(base, "nofaccessat2"), "./testdata/nofaccessat2")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build the seccomp wrapper: %v\n%s", err, out)
+		}
+		capable := nsIdentity{name: "owner with CAP_DAC_OVERRIDE, no faccessat2", uid: 1001, gid: 1500, dacOverride: true, noFaccessat2: true}
+		plain := nsIdentity{name: "owner, no faccessat2", uid: 1001, gid: 1500, noFaccessat2: true}
+		nsExec(t, "rm", "-rf", filepath.Join(base, "state", "tally", "ledger"))
+		nsExec(t, "chown", "0:0", tallyBin)
+		t.Cleanup(func() { nsExec(t, "chown", "1001:1500", tallyBin) })
+		setMode(tallyBin, 0o744)
+		openShared()
+
+		refused := runAsIdentity(t, base, capable, "run", chain)
+		equal(t, refused.code, 2)
+		contains(t, refused.stderr, "faccessat2 is unavailable")
+		openShared()
+		equal(t, runAsIdentity(t, base, plain, "plan", chain).stdout,
+			"plan: skip 0, run 3; store-open: no green result on record\n")
+		run := runAsIdentity(t, base, plain, "run", chain)
+		equal(t, run.code, 2)
+		contains(t, run.stdout, "inconclusive:")
+		openShared()
+	})
+
 	// Shared binding (frame/refresh): removing group execute changes the group member's frame stamp.
 	t.Run("group remove g+x on frame script", func(t *testing.T) {
 		nsExec(t, "rm", "-rf", filepath.Join(base, "state", "tally", "ledger"))
@@ -736,6 +771,12 @@ func TestSetIDFileThatChangesGroupNeverReusesGreen(t *testing.T) {
 	}
 	root := admittedSkippingCheckout(t)
 	run := filepath.Join(root, ".verilex", "words", "item-stored", "run")
+	if dictionary.SetIDSuppressed(run) {
+		if runtime.GOOS == "linux" && os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatalf("set-ID bits are ignored for %s on the CI runner", run)
+		}
+		t.Skipf("set-ID bits are ignored for %s here (no_new_privs or a nosuid mount)", run)
+	}
 	setgid := os.FileMode(0o755) | os.ModeSetgid
 	if err := os.Chmod(run, setgid); err != nil {
 		t.Fatal(err)

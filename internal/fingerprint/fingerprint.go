@@ -218,9 +218,11 @@ func file(path string, info fs.FileInfo, perm func(fs.FileInfo) fs.FileMode, run
 		}
 		fmt.Fprintf(sum, "runnable %t\n", can)
 		// A set-user-ID or set-group-ID file runs as its owner or group, so a green recorded
-		// before a chown or chgrp is not evidence for the identity it runs as now.
+		// before a chown or chgrp is not evidence for the identity it runs as now. The bits
+		// apply only when exec honours them: not under no_new_privs or on a nosuid mount, and
+		// set-group-ID only with group execute.
 		if st, ok := info.Sys().(*syscall.Stat_t); ok && info.Mode()&(fs.ModeSetuid|fs.ModeSetgid) != 0 {
-			fmt.Fprintf(sum, "runs as %d:%d\n", st.Uid, st.Gid)
+			fmt.Fprintf(sum, "runs as %s\n", runsAs(path, info.Mode(), st.Uid, st.Gid))
 		}
 	}
 	if _, err = io.Copy(sum, f); err != nil {
@@ -273,4 +275,18 @@ func special(info fs.FileInfo) fs.FileMode {
 func Of(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
+}
+
+// runsAs names the user and group a set-ID file runs as when this process execs it, "caller"
+// for a bit that exec does not honour.
+func runsAs(path string, mode fs.FileMode, uid, gid uint32) string {
+	honoured := !dictionary.SetIDSuppressed(path)
+	u, g := "caller", "caller"
+	if honoured && mode&fs.ModeSetuid != 0 {
+		u = fmt.Sprint(uid)
+	}
+	if honoured && mode&fs.ModeSetgid != 0 && mode.Perm()&0o010 != 0 {
+		g = fmt.Sprint(gid)
+	}
+	return u + ":" + g
 }

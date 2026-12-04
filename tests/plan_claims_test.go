@@ -291,6 +291,30 @@ func TestDependsPathChangeDoesNotSkip(t *testing.T) {
 	}
 }
 
+// uncovered is the reason a diff of changes that touch no claim is inconclusive. It names the
+// relative paths among them and the project root they were read from.
+func uncovered(t *testing.T, root string, changes ...string) string {
+	t.Helper()
+	var paths []string
+	for _, change := range changes {
+		if !strings.Contains(change, ":") && !filepath.IsAbs(change) {
+			paths = append(paths, change)
+		}
+	}
+	if len(paths) == 0 {
+		return "no claim covers this change; fall back to the product verify skill"
+	}
+	project, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verb := "maps"
+	if len(paths) > 1 {
+		verb = "map"
+	}
+	return "no claim covers this change (" + strings.Join(paths, ", ") + " " + verb + " to nothing; relative --changed paths are read from the project root " + project + "); fall back to the product verify skill"
+}
+
 // Rule: a diff that touches no claim is inconclusive, not an evidence-free green.
 func TestUnmappedDiffIsInconclusive(t *testing.T) {
 	root := product(t)
@@ -300,7 +324,7 @@ func TestUnmappedDiffIsInconclusive(t *testing.T) {
 		if strings.HasPrefix(done.stdout, "green") {
 			t.Fatalf("%s was a false green: %s", change, done.stdout)
 		}
-		contains(t, done.stdout, "inconclusive: no claim covers this change; fall back to the product verify skill")
+		contains(t, done.stdout, "inconclusive: "+uncovered(t, root, change)+"\n")
 	}
 	if runCount(t, root) != 0 {
 		t.Fatal("unmapped diff recorded a run")
@@ -322,7 +346,8 @@ func TestUnmappedDiffIsInconclusive(t *testing.T) {
 	equal(t, plan.Format, "verilex-claim-plan-1")
 	equal(t, plan.Inconclusive, "no claim covers this change; fall back to the product verify skill")
 	equal(t, plan.Chain, "")
-	equal(t, verilex(t, root, nil, "plan", "--changed", "bin/taly").stdout, "plan: inconclusive: no claim covers this change; fall back to the product verify skill\n")
+	equal(t, verilex(t, root, nil, "plan", "--changed", "bin/taly").stdout, "plan: inconclusive: "+uncovered(t, root, "bin/taly")+"\n")
+	equal(t, verilex(t, root, nil, "plan", "--changed", "bin/taly", "--changed", "README.md").stdout, "plan: inconclusive: "+uncovered(t, root, "bin/taly", "README.md")+"\n")
 
 	verilex(t, root, nil, "new", "probe-word", "--implements", "verify-tally/features/items.md#item-add")
 	stub := verilex(t, root, nil, "run", "--changed", ".verilex/words/probe-word/run")
@@ -379,7 +404,7 @@ func TestUncoveredDiffDoesNotReadTheVerifySkill(t *testing.T) {
 	for _, command := range []string{"run", "plan"} {
 		done := within(command, "--changed", "README.md")
 		equal(t, done.code, 2)
-		contains(t, done.stdout, "inconclusive: no claim covers this change; fall back to the product verify skill\n")
+		contains(t, done.stdout, "inconclusive: "+uncovered(t, root, "README.md")+"\n")
 	}
 	equal(t, within("index", "--changed", "README.md").stdout, "changed: 0 claim(s); 0 of 0 known chain(s) must re-run\n")
 	equal(t, claimsOf(changed(t, root, ".cursor/skills/verify-tally/features/items.md")), []string{"item-added", "item-listed"})

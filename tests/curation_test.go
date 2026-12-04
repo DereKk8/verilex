@@ -365,7 +365,8 @@ func TestEditingFeatureMapSectionMarksWordDriftSuspect(t *testing.T) {
 	equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (2 admitted)\n")
 }
 
-// A word file's permissions decide how it runs, as its contents do, so changing them is drift.
+// A word file's permissions decide how it runs, as its contents do, so a permission git
+// records is drift. 0700 keeps the owner execute bit, so it is the same file git would store.
 func TestChangingWordFilePermissionsMarksWordDriftSuspect(t *testing.T) {
 	t.Parallel()
 	root := product(t)
@@ -378,8 +379,18 @@ func TestChangingWordFilePermissionsMarksWordDriftSuspect(t *testing.T) {
 	if err := os.Chmod(run, 0700); err != nil {
 		t.Fatal(err)
 	}
-	equal(t, verilex(t, root, nil, "check").stdout, "check: 1 of 1 admitted drift-suspect; they always run\n  store-open: the word's files changed since onboarding\n")
+	equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (1 admitted)\n")
 	if err := os.Chmod(run, 0755); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (1 admitted)\n")
+
+	contract := filepath.Join(root, ".verilex", "words", "store-open", "word.md")
+	if err := os.Chmod(contract, 0755); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, verilex(t, root, nil, "check").stdout, "check: 1 of 1 admitted drift-suspect; they always run\n  store-open: the word's files changed since onboarding\n")
+	if err := os.Chmod(contract, 0644); err != nil {
 		t.Fatal(err)
 	}
 	equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (1 admitted)\n")

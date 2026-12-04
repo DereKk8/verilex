@@ -12,6 +12,8 @@ Every word result carries a proof stamp: a fingerprint of everything the result 
 - the verilex executable;
 - the stamp of the step before it, so a change anywhere upstream reaches every later word.
 
+Permissions in a stamp follow Git's file modes, so checkouts that differ only by umask share a stamp: a file with owner execute counts as `0755`, a file with no execute bit as `0644`, and group or other execute bits are kept only when owner execute is absent. Each file in the stamp also records whether the user running verilex can execute it. So a green recorded by a user who could run a file is never reused by a user who cannot, for example a group member after `chmod g-x` while owner execute stays. The cost: users who differ in whether they can execute a file do not share a green, and the first run after upgrading to this rule is live once for each chain.
+
 ## When a chain is skipped
 <!-- claims: chain-skipped -->
 

@@ -388,10 +388,11 @@ func keptRun(t *testing.T, done output) string {
 // hiddenTrials makes the dirty-open trial's launch leave a hidden process, the way ssh-agent
 // serves an instance, while the healthy trial's store-open runs, by a handshake through files in
 // $HIDDEN_OUT rather than by timing: store-open writes word and waits until the hidden process
-// writes its pid to hidden. With forks set, the hidden process forks a new hidden orphan, which
-// writes forked, once the healthy trial's word runs again alone and writes alone; that word then
-// waits until the hidden process no longer runs or forked exists. It returns the
-// onboard result.
+// wrote its pid to hidden and verilex adopted it, so verilex counts it as the word's even when
+// the launch that started it has not ended yet. With forks set, the hidden process forks a new
+// hidden orphan, which writes forked, once the healthy trial's word runs again alone and writes
+// alone; that word then waits until the hidden process no longer runs or forked exists. It
+// returns the onboard result.
 func hiddenTrials(t *testing.T, forks bool) output {
 	t.Helper()
 	root := product(t)
@@ -444,11 +445,14 @@ trial = Path(os.environ["VERILEX_EVIDENCE"]).parts
 if "01-healthy-store-open" in trial:
     (out / "word").touch()
     for _ in range(500):
-        if (out / "hidden").exists():
-            break
+        try:
+            if open(f"/proc/{(out / 'hidden').read_text()}/stat").read().rsplit(")", 1)[1].split()[1] == str(os.getppid()):
+                break
+        except FileNotFoundError:
+            pass
         time.sleep(0.02)
     else:
-        result("fail", preconditions_held=False, detail="no hidden process")
+        result("fail", preconditions_held=False, detail="verilex did not adopt the hidden process")
 elif "01-healthy-store-open-alone" in trial and os.environ.get("HIDDEN_FORKS"):
     (out / "alone").touch()
     hidden = int((out / "hidden").read_text())

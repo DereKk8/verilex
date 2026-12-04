@@ -1,9 +1,12 @@
 package index
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
 	"github.com/DereKk8/verilex/internal/featuremap"
@@ -303,11 +306,15 @@ func hexOnly(s string) bool {
 
 // relativeUnmapped names the relative paths of a diff that hit nothing, and the root they were
 // read from, so a path given from another base, such as a repository root above the project,
-// shows why it hit nothing. It is empty when no such path is unmapped.
+// shows why it hit nothing. It names at most three, quoting one that is empty or holds a control
+// character, so no path can print a line of its own. It is empty when no such path is unmapped.
 func relativeUnmapped(root string, unmapped []string) string {
 	var paths []string
 	for _, item := range unmapped {
 		if kind, value := classifyChange(item); kind == "path" && !filepath.IsAbs(value) {
+			if item == "" || strings.ContainsFunc(item, unicode.IsControl) {
+				item = strconv.Quote(item)
+			}
 			paths = append(paths, item)
 		}
 	}
@@ -318,5 +325,9 @@ func relativeUnmapped(root string, unmapped []string) string {
 	if len(paths) > 1 {
 		verb = "map"
 	}
-	return " (" + strings.Join(paths, ", ") + " " + verb + " to nothing; relative --changed paths are read from the project root " + root + ")"
+	named := strings.Join(paths, ", ")
+	if len(paths) > 3 {
+		named = fmt.Sprintf("%s and %d more", strings.Join(paths[:3], ", "), len(paths)-3)
+	}
+	return " (" + named + " " + verb + " to nothing; relative --changed paths are read from the project root " + root + ")"
 }

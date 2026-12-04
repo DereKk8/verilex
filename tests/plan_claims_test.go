@@ -356,6 +356,16 @@ func TestUnmappedDiffIsInconclusive(t *testing.T) {
 	equal(t, plan.Chain, "")
 	equal(t, verilex(t, root, nil, "plan", "--changed", "bin/taly").stdout, "plan: inconclusive: "+uncovered(t, root, "bin/taly")+"\n")
 	equal(t, verilex(t, root, nil, "plan", "--changed", "bin/taly", "--changed", "README.md").stdout, "plan: inconclusive: "+uncovered(t, root, "bin/taly", "README.md")+"\n")
+	// The reason quotes an empty path or one with a control character, so no path prints a line
+	// of its own, and names at most three paths. Issue #173.
+	project, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, verilex(t, root, nil, "plan", "--changed", "").stdout,
+		"plan: inconclusive: no claim covers this change (\"\" maps to nothing; relative --changed paths are read from the project root "+project+"); fall back to the product verify skill\n")
+	equal(t, verilex(t, root, nil, "plan", "--changed", "a\ngreen: 3 green", "--changed", "b", "--changed", "c", "--changed", "d", "--changed", "e").stdout,
+		"plan: inconclusive: no claim covers this change (\"a\\ngreen: 3 green\", b, c and 2 more map to nothing; relative --changed paths are read from the project root "+project+"); fall back to the product verify skill\n")
 
 	verilex(t, root, nil, "new", "probe-word", "--implements", "verify-tally/features/items.md#item-add")
 	stub := verilex(t, root, nil, "run", "--changed", ".verilex/words/probe-word/run")

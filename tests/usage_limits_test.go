@@ -16,6 +16,7 @@ import (
 )
 
 func TestUsageBoundsTrackedDiffAndCapturesSmallChanges(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	git := func(args ...string) string {
 		t.Helper()
@@ -54,6 +55,7 @@ func TestUsageBoundsTrackedDiffAndCapturesSmallChanges(t *testing.T) {
 }
 
 func TestUsageHugeCallerTokensKeepLedgerReadable(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	for range 2 {
 		equal(t, verilex(t, root, nil, "run", chain, "--tokens", "9223372036854775807").code, 0)
@@ -97,6 +99,7 @@ func commitAll(t *testing.T, root string) {
 // Git's porcelain diff refreshes the index under .git/index.lock; a killed refresh left the lock
 // in the user's repository. The capture must never write the index, even when files are stat-dirty.
 func TestUsageDigestNeverWritesTheProductIndex(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	write(t, filepath.Join(root, "tracked.txt"), "same\n", 0600)
 	commitAll(t, root)
@@ -118,6 +121,7 @@ func TestUsageDigestNeverWritesTheProductIndex(t *testing.T) {
 
 // A Git that outlives the budget is asked to stop, so its own handlers remove any lock it holds.
 func TestUsageDigestStopsSlowGitGently(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	commitAll(t, root)
 	real, err := exec.LookPath("git")
@@ -145,6 +149,7 @@ exec "$REAL_GIT" "$@"
 }
 
 func TestUsageCaptureRunsNoRepositoryFsmonitor(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	git := func(args ...string) {
 		t.Helper()

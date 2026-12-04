@@ -994,8 +994,12 @@ func TestLegacyGroupWritableAdmissionSurvivesUpgrade(t *testing.T) {
 		equal(t, verilex(t, cRoot, nil, "check").stdout, "check: no drift (1 admitted)\n")
 
 		wordFile := filepath.Join(cRoot, ".verilex", "words", "store-glanced", "word.md")
-		fullModeJSON(t, cRoot, "store-glanced", filepath.Join(filepath.Dir(wordFile), "admission.json"), "word_digest")
-		equal(t, verilex(t, cRoot, nil, "check").stdout, "check: no drift (1 admitted)\n")
+		// The admission keeps the digests the curator judged: here the packet's full-mode ones.
+		var admission lifecycle.Admission
+		if err := json.Unmarshal([]byte(read(t, filepath.Join(filepath.Dir(wordFile), "admission.json"))), &admission); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, admission.WordDigest, packet.WordDigest)
 		info, err := os.Stat(wordFile)
 		if err != nil {
 			t.Fatal(err)

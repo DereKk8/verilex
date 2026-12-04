@@ -819,3 +819,77 @@ func TestOnlyJudgedLiveRunsCountAsUses(t *testing.T) {
 	onboard(t, root, "item-stored")
 	equal(t, decision(t, root, "item-stored").Uses["tally"], []string{first.Run, red.Run})
 }
+
+// Rule: an admission records the files the curator judged. A word file saved while admit runs,
+// as by an editor or another agent, is never stored as admitted: admit either refuses or keeps
+// the packet's digest, so check then reports the change. An editor here swaps a word file between
+// the reviewed text and an edited one every 2 ms while admit runs many times.
+func TestAdmitStoresTheDigestTheCuratorJudged(t *testing.T) {
+	root := product(t)
+	addWord(t, root, "store-glanced", `echo '{"verdict": "pass", "observation": "fine"}'`+"\n")
+	dir := filepath.Join(root, ".verilex", "words", "store-glanced")
+	input := filepath.Join(dir, "race-input")
+	write(t, input, "reviewed\n", 0o644)
+	for range 2 {
+		got := verilex(t, root, nil, "run", "store-open | store-glanced")
+		equal(t, got.code, 0)
+	}
+	prop := verilex(t, root, nil, "propose", "store-glanced")
+	equal(t, prop.code, 0)
+	var packet curation.Packet
+	if err := json.Unmarshal([]byte(read(t, regexp.MustCompile(`packet: (\S+)`).FindStringSubmatch(prop.stdout)[1])), &packet); err != nil {
+		t.Fatal(err)
+	}
+	file := verdict(t, root, `{"word": "store-glanced", "packet": "`+packet.ID+`", "verdict": "admit", "curator": "m"}`)
+
+	stop := make(chan struct{})
+	done := make(chan error)
+	go func() {
+		save := func(text string) error {
+			if err := os.WriteFile(input+".new", []byte(text), 0o644); err != nil {
+				return err
+			}
+			return os.Rename(input+".new", input)
+		}
+		for {
+			for _, text := range []string{"edited\n", "reviewed\n"} {
+				select {
+				case <-stop:
+					done <- save("reviewed\n")
+					return
+				case <-time.After(2 * time.Millisecond):
+				}
+				if err := save(text); err != nil {
+					done <- err
+					return
+				}
+			}
+		}
+	}()
+	admitted := 0
+	for range 100 {
+		if err := os.Remove(filepath.Join(dir, "admission.json")); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if verilex(t, root, nil, "admit", "store-glanced", "--verdict", file).code != 0 {
+			continue
+		}
+		admitted++
+		var a lifecycle.Admission
+		if err := json.Unmarshal([]byte(read(t, filepath.Join(dir, "admission.json"))), &a); err != nil {
+			t.Fatal(err)
+		}
+		if a.WordDigest != packet.WordDigest {
+			close(stop)
+			<-done
+			t.Fatalf("admission %d stores word digest %s, not the judged %s", admitted, a.WordDigest, packet.WordDigest)
+		}
+	}
+	close(stop)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if admitted == 0 {
+		t.Fatal("no admit landed between the editor's saves, so the test proved nothing")
+	}
+}

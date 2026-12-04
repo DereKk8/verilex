@@ -110,8 +110,9 @@ func (s state) env(all []state) runner.Env {
 // (see runner), so a hidden process that one trial leaves behind can make a word of another
 // trial that runs at the same time inconclusive. Such a trial runs again on its own once the
 // others end, and its second result counts. First verilex stops every process the earlier trials
-// left as its child, so none can start a process while the trial runs alone; if one does not
-// stop, the trial may end inconclusive again, never green on another's process.
+// left as its child, so none can start a process while the trial runs alone. When verilex cannot
+// confirm that they stopped, for example because a signal is denied, no trial runs alone: each
+// keeps its first result, so a process that survived never decides a trial run alone.
 func trials(p dictionary.Project, dir string, specs []Trial, first int) []Trial {
 	results := make([]Trial, len(specs))
 	lingered := make([]bool, len(specs))
@@ -129,14 +130,21 @@ func trials(p dictionary.Project, dir string, specs []Trial, first int) []Trial 
 	wg.Wait()
 	if len(specs) > 1 {
 		for i, spec := range specs {
-			if lingered[i] {
-				_ = runner.StopStrays()
-				results[i], _ = trial(p, filepath.Join(dir, fmt.Sprintf("%02d-%s-%s-alone", first+i+1, spec.State, spec.Word)), spec)
+			if !lingered[i] {
+				continue
 			}
+			if stopStrays() != nil {
+				break
+			}
+			results[i], _ = trial(p, filepath.Join(dir, fmt.Sprintf("%02d-%s-%s-alone", first+i+1, spec.State, spec.Word)), spec)
 		}
 	}
 	return results
 }
+
+// stopStrays stops the processes earlier trials left behind (see runner.StopStrays); tests
+// replace it to reach a process verilex may not stop.
+var stopStrays = runner.StopStrays
 
 // trial runs one chain on one state and reads the verdict of its last step, the word on trial.
 // It also reports whether a word of the chain ended inconclusive because a process did not stop.

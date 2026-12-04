@@ -77,7 +77,9 @@ func (s Scan) Cause() string {
 // secret it finds reaches a run record, the usage ledger or a command's output, and the evidence
 // itself keeps none. A directory the word left closed is opened for the scan and closed again.
 // An entry verilex cannot open even so is named and skipped, and the rest is still scanned.
-func scan(dir string, patterns []*regexp2.Regexp) (found Scan, err error) {
+// When hold is set, scan calls it once with the leak found, before the first redaction: a caller
+// that must not lose the leak saves it there, because a redacted secret is no longer found.
+func scan(dir string, patterns []*regexp2.Regexp, hold func(Scan) error) (found Scan, err error) {
 	// An error names a path, and a path not yet renamed can hold a secret.
 	defer func() {
 		if err != nil {
@@ -90,6 +92,22 @@ func scan(dir string, patterns []*regexp2.Regexp) (found Scan, err error) {
 		mode fs.FileMode
 	}
 	closed := []opened{}
+	held := false
+	// redacting is called before each change to the evidence, with the name of the entry it hides.
+	redacting := func(name string) error {
+		if found.Leak == "" {
+			found.Leak = name
+		}
+		if held || hold == nil {
+			return nil
+		}
+		if err := hold(found); err != nil {
+			// The walk skips entries that refuse it, so a failed hold must not pass for one.
+			return holdError{err}
+		}
+		held = true
+		return nil
+	}
 	defer func() {
 		for _, d := range slices.Backward(closed) {
 			if restoreErr := os.Chmod(d.path, d.mode); err == nil {
@@ -109,11 +127,11 @@ func scan(dir string, patterns []*regexp2.Regexp) (found Scan, err error) {
 			closed = append(closed, opened{path, info.Mode()})
 			return nil
 		}
-		held, err := scanFile(path, entry, patterns)
-		if held && found.Leak == "" {
+		leaked, err := scanFile(path, entry, patterns, func() error { return redacting(name) })
+		if leaked && found.Leak == "" {
 			found.Leak = name
 		}
-		if held && errors.Is(err, fs.ErrPermission) {
+		if leaked && errors.Is(err, fs.ErrPermission) {
 			// Evidence another user owns, such as a container's root, cannot be rewritten: the
 			// leak is still named, so the run stays inconclusive.
 			return nil
@@ -161,6 +179,11 @@ func scan(dir string, patterns []*regexp2.Regexp) (found Scan, err error) {
 	if err != nil {
 		return found, err
 	}
+	if len(renames) > 0 {
+		if err = redacting(found.Leak); err != nil {
+			return found, err
+		}
+	}
 	// The walk lists a directory before what it holds, so renaming in reverse never moves a path
 	// still to be renamed.
 	for _, path := range slices.Backward(renames) {
@@ -185,12 +208,19 @@ func scan(dir string, patterns []*regexp2.Regexp) (found Scan, err error) {
 	return found, nil
 }
 
+// holdError is a scan's hold that failed. It wraps nothing, so the scan stops on it even when the
+// cause is a permission error, which the scan skips in the evidence.
+type holdError struct{ err error }
+
+func (e holdError) Error() string { return e.err.Error() }
+
 // scanFile redacts the secrets in one file the walk found and reports whether it held any. A
 // link stays a link unless its target path or content holds a secret: then it becomes a file
 // holding only the marker, because the target lies outside what the word wrote and none of it
 // is copied into the evidence. A link verilex cannot follow holds nothing it could read, and a
 // link to a directory is not followed: its target lies outside the evidence and can be of any size.
-func scanFile(path string, entry fs.DirEntry, patterns []*regexp2.Regexp) (bool, error) {
+// It calls redacting before it changes the file.
+func scanFile(path string, entry fs.DirEntry, patterns []*regexp2.Regexp, redacting func() error) (bool, error) {
 	link := entry.Type()&fs.ModeSymlink != 0
 	if link {
 		target, err := os.Readlink(path)
@@ -198,6 +228,9 @@ func scanFile(path string, entry fs.DirEntry, patterns []*regexp2.Regexp) (bool,
 			return false, err
 		}
 		named, err := redact([]byte(target), patterns)
+		if err == nil && named != nil {
+			err = redacting()
+		}
 		if err != nil || named != nil {
 			return named != nil, replaceLink(path, err)
 		}
@@ -224,6 +257,9 @@ func scanFile(path string, entry fs.DirEntry, patterns []*regexp2.Regexp) (bool,
 	clean, err := redact(data, patterns)
 	if err != nil || clean == nil {
 		return false, err
+	}
+	if err = redacting(); err != nil {
+		return true, err
 	}
 	if link {
 		return true, replaceLink(path, nil)

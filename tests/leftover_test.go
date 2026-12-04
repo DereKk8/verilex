@@ -745,3 +745,30 @@ result("pass"`, 1), 0755)
 		t.Error("the trial of a word that reported blocked ran again alone")
 	}
 }
+
+// A kept run whose doctor printed a secret while it ran reported that leak itself. A run that
+// continues its instance with clean evidence ends green at cleanup: the cause recorded on the
+// kept run's frame step is not a late leak of the continuing run.
+func TestCleanupOfRunContinuingAKeptRunsOwnFrameLeakStaysGreen(t *testing.T) {
+	root := product(t)
+	doctor := filepath.Join(root, ".verilex", "frame", "doctor")
+	mark := filepath.Join(t.TempDir(), "leak")
+	write(t, doctor, strings.Replace(read(t, doctor), "from pathlib import Path\n", "from pathlib import Path\nif os.path.exists("+strconv.Quote(mark)+"): print(\"token ghp_\" + \"A\" * 36)\n", 1), 0o755)
+	admitted(t, root, "store-open", "item-stored")
+	write(t, mark, "", 0o600)
+	first := verilex(t, root, nil, "run", "--keep", "store-open")
+	_, id, found := strings.Cut(first.stdout, "kept: tear down with `verilex cleanup ")
+	if first.code != 2 || !found {
+		t.Fatalf("the kept run did not report its doctor's leak: %+v", first)
+	}
+	kept := strings.TrimSuffix(strings.TrimSpace(id), "`")
+	if err := os.Remove(mark); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, recordOf(t, root, kept).Frame[1].Cause(), "secret pattern in evidence stdout")
+	continued := keptRun(t, verilex(t, root, nil, "run", "--continue", kept, "--keep", "store-open | item-stored apple"))
+	equal(t, verilex(t, root, nil, "cleanup", continued), output{0, "cleanup: done\n", ""})
+	if runs := verilex(t, root, nil, "runs").stdout; !strings.Contains(runs, continued+"  green  cleanup=done") {
+		t.Fatalf("the continuing run is not green:\n%s", runs)
+	}
+}

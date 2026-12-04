@@ -588,10 +588,10 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 // rescanFrames scans again the evidence of every frame step that ran on the record's instance:
 // the record's own and those of the kept runs it continues, back to the launch. It returns the
 // cause of the first secret or unreadable entry found, and records it on that frame step: in the
-// record, or saved in the kept run's own record. A cause already recorded on a kept run's frame
-// step, and a leak that an interrupted cleanup of a kept run held, count as found, because the
-// cleanup that recorded them may have redacted the secret. A cause on the record's own frame
-// steps was found when the run ran, which already made it inconclusive with its own reason.
+// record, or saved in the kept run's own record. A cause a cleanup recorded on a kept run's
+// passing frame step, and a leak that an interrupted cleanup of a kept run held, count as found,
+// because the cleanup that recorded them may have redacted the secret. A cause found while a run
+// ran, on its own or a kept run's frame step, failed that step and was reported by that run.
 func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp) (string, error) {
 	first := ""
 	check := func(frames []Frame, kept bool) (bool, error) {
@@ -605,9 +605,11 @@ func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp) (strin
 			if cause != "" {
 				changed = changed || found != frames[i].Scan
 				frames[i].Scan = found
-			} else if kept {
+			} else if kept && frames[i].Exit != nil && *frames[i].Exit == 0 {
 				// A cleanup by an older verilex saved the cause on a kept run's frame step after
-				// it redacted the secret, and before it saved the record it cleaned up.
+				// it redacted the secret, and before it saved the record it cleaned up. A cause
+				// the kept run found while it ran gave that frame step a failing exit and was
+				// reported by that run, so it is not a late leak of this one.
 				cause = frames[i].Scan.Cause()
 			}
 			if cause != "" && first == "" {

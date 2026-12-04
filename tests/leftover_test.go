@@ -108,6 +108,7 @@ func waitGone(pid int, wait time.Duration) bool {
 // gives it time to write: the run stays green on the evidence it read, the exit file stays, and
 // no token appears after the scan.
 func TestWordLeavesNoProcessToChangeItsEvidence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ mode, action string }{
 		{"background", "token"},
 		{"background", "exit"},
@@ -117,6 +118,7 @@ func TestWordLeavesNoProcessToChangeItsEvidence(t *testing.T) {
 		{"daemon", "token"},
 	} {
 		t.Run(tc.mode+"-"+tc.action, func(t *testing.T) {
+			t.Parallel()
 			root := product(t)
 			env := startsLeftover(t, root, tc.mode, tc.action, `echo '{"verdict": "pass", "observation": "fine"}'`+"\n")
 			addWord(t, root, "store-released", `touch "$LEFTOVER_OUT/go"
@@ -158,6 +160,7 @@ func fileExists(path string) bool {
 // while the word ran, so the word ends inconclusive instead of green on evidence that process may
 // still change.
 func TestWordWithHiddenProcessIsInconclusive(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("only Linux hides a process that is not dumpable")
 	}
@@ -177,6 +180,7 @@ func TestWordWithHiddenProcessIsInconclusive(t *testing.T) {
 // program started, as when another terminal runs ssh-agent, is not the word's: it is not a child
 // of verilex. The word stays green.
 func TestHiddenProcessAnotherProgramStartsIsNotTheWords(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("only Linux hides a process that is not dumpable")
 	}
@@ -260,6 +264,7 @@ func startHelper(t *testing.T, helper *exec.Cmd, ready string) {
 
 // A word that times out also leaves nothing running, even a process in a session of its own.
 func TestTimedOutWordLeavesNoProcess(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	env := startsLeftover(t, root, "daemon", "token", "sleep 10\n")
 	path := filepath.Join(root, ".verilex", "words", "store-watched", "word.md")
@@ -299,6 +304,7 @@ subprocess.Popen(["sh", "-c", 'echo $$ > "$LEFTOVER_OUT/pid"; while [ ! -f "$LEF
 // Nothing the run started outlives its cleanup, even a process launch moved to a session of its
 // own, so it cannot change any evidence after the run.
 func TestCleanupLeavesNoProcessTheRunStarted(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	env := launchLeaves(t, root)
 	done := verilex(t, root, env, "run", chain)
@@ -317,6 +323,7 @@ func TestCleanupLeavesNoProcessTheRunStarted(t *testing.T) {
 // runs, after verilex scanned that evidence, makes the run inconclusive at cleanup, and the token
 // is redacted.
 func TestLateSecretInFrameEvidenceIsFoundAtCleanup(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	env := launchLeaves(t, root)
 	addWord(t, root, "store-watched", `touch "$LEFTOVER_OUT/go"
@@ -336,6 +343,7 @@ echo '{"verdict": "pass", "observation": "fine"}'
 // A kept instance's processes run on after the run, so what they write into the launch's
 // evidence is found when `verilex cleanup` tears the instance down, and cleanup says so.
 func TestCleanupOfKeptRunFindsLateSecretInFrameEvidence(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	env := launchLeaves(t, root)
 	equal(t, verilex(t, root, env, "run", "--keep", "store-open").code, 0)
@@ -363,6 +371,7 @@ func TestCleanupOfKeptRunFindsLateSecretInFrameEvidence(t *testing.T) {
 // run that continued it is cleaned up, and it is recorded on the launch frame step, which the
 // kept run recorded, so the record names the evidence that holds it.
 func TestCleanupOfContinuedRunRecordsLateSecretOnLaunchFrame(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	env := launchLeaves(t, root)
 	admitted(t, root, "store-open")
@@ -706,6 +715,7 @@ func trialRecord(t *testing.T, dir string) runner.Record {
 // that started while the word ran, yet it is not the word's: the blamed trial runs again on its
 // own, and the word is onboarded.
 func TestConcurrentTrialIsNotBlamedForAnotherTrialsHiddenProcess(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("only Linux hides a process that is not dumpable")
 	}
@@ -720,6 +730,7 @@ func TestConcurrentTrialIsNotBlamedForAnotherTrialsHiddenProcess(t *testing.T) {
 // trial runs alone does not make that trial inconclusive again: verilex stops what the earlier
 // trials left before the trial runs alone.
 func TestTrialAloneIsNotBlamedForWhatAnotherTrialsProcessForks(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("only Linux hides a process that is not dumpable")
 	}
@@ -733,6 +744,7 @@ func TestTrialAloneIsNotBlamedForWhatAnotherTrialsProcessForks(t *testing.T) {
 // A word that reports blocked with the text verilex gives a process that did not stop is still
 // blocked: its trial does not run again alone, and onboarding stays inconclusive.
 func TestBlockedWordWithLeftoverTextIsNotRunAlone(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	word := filepath.Join(root, ".verilex", "words", "store-open", "run")
 	write(t, word, strings.Replace(read(t, word), `result("pass"`, `import os

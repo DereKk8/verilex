@@ -72,6 +72,7 @@ func planClaims(t *testing.T, root string, args ...string) claimPlan {
 // Rule: with no intent the plan is the diff-affected claim set, in dependency order, and a
 // standing pass is cited by the fingerprints that prove it.
 func TestNoIntentPlanIsTheDiff(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	first := green(t, root, nil, chain)
 	plan := planClaims(t, root, "--changed", ".verilex/words/item-listed/run")
@@ -103,6 +104,7 @@ func TestNoIntentPlanIsTheDiff(t *testing.T) {
 // Rule: a plan lists skip, run, topological order and touched claims the agent did not pick.
 // Named claims always appear, and they do not drop claims the agent derived.
 func TestPlanSkipRunOrderAndUnpicked(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	first := green(t, root, nil, chain)
 	appendTo(t, root+"/.verilex/words/item-stored/run", "\n")
@@ -130,6 +132,7 @@ func TestPlanSkipRunOrderAndUnpicked(t *testing.T) {
 // Rule: a run whose plan missed a touched claim carries that warning in human and JSON form.
 // A config key or image pin the stamp does not fingerprint runs live, not as a skip.
 func TestMissedClaimWarningAndDependencyKinds(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	green(t, root, nil, chain)
 
@@ -184,6 +187,7 @@ func TestMissedClaimWarningAndDependencyKinds(t *testing.T) {
 
 // Rule: an aged-out pass does not prove a claim, and a red claim names expected against got.
 func TestAgeOutAndFailingLink(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	green(t, root, nil, chain)
 	age(t, ledgerDir(root), 8*24*time.Hour)
@@ -223,6 +227,7 @@ func TestAgeOutAndFailingLink(t *testing.T) {
 // Rule: --continue must not skip a config key or image pin hit from a kept instance's older
 // history, in claim mode or chain mode.
 func TestContinueDoesNotSkipForcedDependency(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	kept := green(t, root, nil, chain, "--keep")
 	for _, change := range []string{"config:tally.list", "image:ghcr.io/example/store:1"} {
@@ -244,6 +249,7 @@ func TestContinueDoesNotSkipForcedDependency(t *testing.T) {
 
 // Rule: a chain run given a diff that hits a config key or image pin runs live, and plan says so.
 func TestChainWithForcedDependencyRunsLive(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	green(t, root, nil, chain)
 	plan := verilex(t, root, nil, "plan", chain, "--changed", "config:tally.list")
@@ -261,6 +267,7 @@ func TestChainWithForcedDependencyRunsLive(t *testing.T) {
 // Rule: a depends.paths change must not skip from a pass recorded before the change. The tally
 // here reads its defect from lib/mode, which item-stored declares in depends.paths.
 func TestDependsPathChangeDoesNotSkip(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	tally := filepath.Join(root, "bin", "tally")
 	reads := strings.Replace(read(t, tally), `defect = os.environ.get("TALLY_DEFECT")`,
@@ -317,6 +324,7 @@ func uncovered(t *testing.T, root string, changes ...string) string {
 
 // Rule: a diff that touches no claim is inconclusive, not an evidence-free green.
 func TestUnmappedDiffIsInconclusive(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	for _, change := range []string{"README.md", "does/not/exist.txt", "config:tally.lsit", "bin/taly"} {
 		done := verilex(t, root, nil, "run", "--changed", change)
@@ -377,6 +385,7 @@ func TestUnmappedDiffIsInconclusive(t *testing.T) {
 // A claimless word may implement a whole feature file, with no #<sub-feature>; an edit to that
 // file touches the word, alone or beside a change a claim covers.
 func TestWholeFileImplementsDependsOnTheFile(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	write(t, feature(root, "backup.md"), "# Backup\n\nA user backs the store up.\n", 0644)
 	equal(t, verilex(t, root, nil, "new", "probe-backup", "--implements", "verify-tally/features/backup.md").code, 0)
@@ -396,6 +405,7 @@ func TestWholeFileImplementsDependsOnTheFile(t *testing.T) {
 // files are matters to a path. A feature file that blocks every read stands in for one too slow
 // to parse.
 func TestUncoveredDiffDoesNotReadTheVerifySkill(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	feature := filepath.Join(root, ".cursor", "skills", "verify-tally", "features", "items.md")
 	if err := os.Remove(feature); err != nil {
@@ -423,6 +433,7 @@ func TestUncoveredDiffDoesNotReadTheVerifySkill(t *testing.T) {
 // An uncovered runbook reference needs no feature text. A blocked feature file must not stop
 // index, plan or run from returning the same no-coverage answer as an ordinary file.
 func TestUncoveredRunbookDoesNotReadTheVerifySkill(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	const ref = "runbook:verify-tally/features/items.md#item-add"
 	equal(t, verilex(t, root, nil, "index", "--changed", ref).stdout,
@@ -472,6 +483,7 @@ func TestUncoveredRunbookDoesNotReadTheVerifySkill(t *testing.T) {
 
 // Rule: every selected claim has a verdict, a red claim is not also uncovered, and the record names what was asked.
 func TestClaimReportAndRunContract(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	green(t, root, nil, chain)
 	locked := verilex(t, root, map[string]string{"TALLY_SIMULATE_LOCK": "1"}, "run", "--json", "--claim", "item-listed", "--named", "store-opened")
@@ -526,6 +538,7 @@ func TestClaimReportAndRunContract(t *testing.T) {
 // Rule: requested.chain says who wrote the chain: null when verilex planned the run from claims
 // and changes, also for an empty chain argument, and the caller's chain when the caller gave one.
 func TestRequestNamesTheCallersChain(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	green(t, root, nil, chain)
 	for _, tc := range []struct {
@@ -552,6 +565,7 @@ func TestRequestNamesTheCallersChain(t *testing.T) {
 // Rule: with --no-chain, plan and run refuse any chain argument, an empty one too, before anything
 // runs or any run record is written. Claims, named claims, a diff and --fresh still plan and run.
 func TestNoChainRefusesEveryChainArgument(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	green(t, root, nil, chain)
 	before := runCount(t, root)
@@ -599,6 +613,7 @@ func TestNoChainRefusesEveryChainArgument(t *testing.T) {
 // Rule: when the chain runs live, the plan says so, so a standing pass is not read as a step the
 // run omits. A provider step whose image pin changed forces the chain live too.
 func TestPlanSaysChainRunsLive(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	first := green(t, root, nil, chain)
 	plan := planClaims(t, root, "--changed", "config:tally.list")
@@ -627,6 +642,7 @@ func TestPlanSaysChainRunsLive(t *testing.T) {
 // Rule: every matching runbook entry is mapped, even beside another dependency that hits
 // the same claim. Unrelated entries still warn beside a mapped path.
 func TestRunbookChangeMapsBesideClaimDependencies(t *testing.T) {
+	t.Parallel()
 	const claimRef = "runbook:verify-tally/features/items.md#item-add"
 	const wordRef = "runbook:verify-tally/features/items.md#word-only"
 	const feature = ".cursor/skills/verify-tally/features/items.md"
@@ -644,6 +660,7 @@ func TestRunbookChangeMapsBesideClaimDependencies(t *testing.T) {
 		{"unrelated-path", claim, "unrelated.txt", []string{"unrelated.txt"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			root := product(t)
 			word := filepath.Join(root, ".verilex", "words", "item-stored", "word.md")
 			replace(t, word, strings.Replace(read(t, word), "depends:\n", "depends:\n  runbook: [verify-tally/features/items.md#word-only]\n", 1))
@@ -710,6 +727,7 @@ func TestRunbookChangeMapsBesideClaimDependencies(t *testing.T) {
 // chain does not drive are each counted in the verdict's warning, never dropped beside a
 // mapped entry. The tally here reads its defect from lib/mode, which no word declares.
 func TestMixedDiffGapsWarn(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	tally := filepath.Join(root, "bin", "tally")
 	reads := strings.Replace(read(t, tally), `defect = os.environ.get("TALLY_DEFECT")`,
@@ -758,6 +776,7 @@ func TestMixedDiffGapsWarn(t *testing.T) {
 // Rule: plan and run share one force rule. A config key hit on a claim's word the chain does not
 // use leaves the plan and the run agreeing, and the warning names that word as not run.
 func TestForcedHitOnOtherWordOfClaim(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	green(t, root, nil, chain)
 	src, dst := filepath.Join(root, ".verilex", "words", "item-listed"), filepath.Join(root, ".verilex", "words", "item-listed-b")
@@ -790,6 +809,7 @@ func TestForcedHitOnOtherWordOfClaim(t *testing.T) {
 // Rule: a claim plan binds each word's arguments from the admitted onboarding chain. A newer run on
 // other inputs never changes what the plan skips or runs, so the plan and the run cannot go green on them.
 func TestPlanBindsAdmittedChainNotNewestRun(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	proveOn(t, root, chain, "store-open", "item-stored", "item-listed")
 	green(t, root, nil, chain)
@@ -805,6 +825,7 @@ func TestPlanBindsAdmittedChainNotNewestRun(t *testing.T) {
 // Rule: a word binds from its own admitted chain before another word's. item-stored is admitted on apple
 // and item-listed on pear, so a run of item-added meets the apple defect and cannot go green on pear.
 func TestRunClaimBindsEachWordFromItsOwnAdmittedChain(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	pear := "store-open | item-stored pear | item-listed pear"
 	proveOn(t, root, "store-open | item-stored apple", "store-open", "item-stored")
@@ -823,6 +844,7 @@ func TestRunClaimBindsEachWordFromItsOwnAdmittedChain(t *testing.T) {
 // input. item-stored is admitted on apple and item-listed on pear, so the chain stores both: apple
 // to prove item-added, pear only to provide the item item-listed lists.
 func TestPlanRunsEachClaimOnItsOwnAdmittedInput(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	proveOn(t, root, "store-open | item-stored apple", "store-open", "item-stored")
 	proveOn(t, root, "store-open | item-stored pear | item-listed pear", "item-listed")
@@ -845,6 +867,7 @@ func TestPlanRunsEachClaimOnItsOwnAdmittedInput(t *testing.T) {
 // no claim. item-listed's plan stores pear, so neither it nor its run reports item-added, which
 // only apple proves.
 func TestProviderOnOtherInputProvesNoClaim(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	pear := "store-open | item-stored pear | item-listed pear"
 	proveOn(t, root, "store-open | item-stored apple", "store-open", "item-stored")
@@ -867,6 +890,7 @@ func TestProviderOnOtherInputProvesNoClaim(t *testing.T) {
 // Rule: an admitted word binds its own step of its onboarded chain, even after another word of that
 // chain is gone. A newer run on pear never rebinds it, so apple's defect is still found.
 func TestAdmittedWordKeepsItsInputWhenItsChainLosesAWord(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	proveOn(t, root, "store-open | item-stored apple | item-peek | item-listed apple", "store-open", "item-stored", "item-listed")
 	green(t, root, nil, "store-open | item-stored pear | item-listed pear")
@@ -882,6 +906,7 @@ func TestAdmittedWordKeepsItsInputWhenItsChainLosesAWord(t *testing.T) {
 // Rule: an admitted word whose onboarded chain no longer binds its arguments is drift-suspect, and a
 // plan that selects it is refused: no other chain or run record may bind it instead.
 func TestAdmittedWordWhoseChainNoLongerBindsItIsNeverRebound(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	proveOn(t, root, "store-open | item-stored | item-listed apple", "item-stored")
 	green(t, root, nil, "store-open | item-stored pear | item-listed pear")
@@ -918,6 +943,7 @@ func proveOn(t *testing.T, root, onChain string, words ...string) {
 // ends in a refusal, never a loop. item-derived provides item:{name} and requires item:{name}x, so
 // each step of it would need another.
 func TestPlanRefusesAProviderThatOnlyItselfCanFeed(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	proveOn(t, root, chain, "store-open", "item-stored", "item-listed")
 	dir := filepath.Join(root, ".verilex", "words", "item-derived")
@@ -942,6 +968,7 @@ func TestPlanRefusesAProviderThatOnlyItselfCanFeed(t *testing.T) {
 // Rule: a step that only provides a state proves no claim, but its failure is still a failure: the
 // quiet output prints it, labelled, with its evidence, and leaves the claim it fed not run.
 func TestFailingProviderStepIsPrintedAsAFailure(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	proveOn(t, root, "store-open | item-stored apple", "store-open", "item-stored")
 	proveOn(t, root, "store-open | item-stored pear | item-listed pear", "item-listed")
@@ -964,6 +991,7 @@ func TestFailingProviderStepIsPrintedAsAFailure(t *testing.T) {
 // Rule: an admitted word whose claim has a newer version is refused with that reason, the one
 // onboarding gives too, not as a word to onboard again.
 func TestPlanRefusesAStaleAdmittedWordWithItsPin(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	proveOn(t, root, chain, "store-open", "item-stored", "item-listed")
 	v1 := pinOf(t, root, "item-listed")
@@ -979,6 +1007,7 @@ func TestPlanRefusesAStaleAdmittedWordWithItsPin(t *testing.T) {
 // Rule: a claim plan writes each argument the way the chain parser reads it, so an argument with a
 // space stays one argument. item-stored onboarded on 'big apple' plans, runs and is then skipped on it.
 func TestPlanKeepsAnArgumentWithASpaceWhole(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	onChain := "store-open | item-stored 'big apple'"
 	used(t, root, onChain)

@@ -65,6 +65,7 @@ func line(indent, key, value string) string {
 // Rule: each field of a run ticket comes from the highest level that sets it: the ticket, its
 // named profile, the project default, the user default, then the built-in.
 func TestEachTicketLevelWinsOverTheLevelsBelow(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	levels := func(ticketEffort, profileEffort, projectEffort, userEffort string) string {
 		writeFile(t, userProfiles(root), "defaults:\n  profile: quick-verify\n  harness: user-harness\n  model: user-model\n"+
@@ -126,6 +127,7 @@ func TestEachTicketLevelWinsOverTheLevelsBelow(t *testing.T) {
 
 // Rule: named profiles resolve to a concrete harness, model and effort.
 func TestNamedProfilesResolveToHarnessModelAndEffort(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	writeFile(t, projectProfiles(root), "profiles:\n"+
 		"  quick-verify: {harness: codex, model: gpt-5.1-codex-mini, effort: low, time_budget: 5m}\n"+
@@ -144,6 +146,7 @@ func TestNamedProfilesResolveToHarnessModelAndEffort(t *testing.T) {
 
 // Rule: an invalid ticket is refused before anything starts, naming the file and the field.
 func TestInvalidTicketIsRefusedNamingTheField(t *testing.T) {
+	t.Parallel()
 	base := "defaults:\n  harness: claude-code\n  model: claude-opus-5-5\n"
 	cases := []struct {
 		name, ticket, project, user, refusal string
@@ -162,6 +165,7 @@ func TestInvalidTicketIsRefusedNamingTheField(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			root := product(t)
 			writeFile(t, projectProfiles(root), c.project)
 			writeFile(t, userProfiles(root), c.user)
@@ -190,6 +194,7 @@ func TestInvalidTicketIsRefusedNamingTheField(t *testing.T) {
 
 // Rule: the ticket rides along. It never changes what is skipped, and plan and run report it.
 func TestTicketIsCarriedWithoutChangingTheSkipDecision(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	writeFile(t, projectProfiles(root), "defaults:\n  harness: claude-code\n  model: claude-opus-5-5\n")
 	quick := ticketAt(t, root, "quick", "intent: prove items are listed\neffort: low\n")
@@ -218,6 +223,7 @@ func TestTicketIsCarriedWithoutChangingTheSkipDecision(t *testing.T) {
 // Rule: concurrent runs with different tickets each carry their own and change no shared file:
 // not the tickets, the profiles, nor the product.
 func TestConcurrentRunsWithDifferentTicketsShareNoTicketState(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	// Each run waits inside its word until the other run's word has started, so both are live at once.
 	met := filepath.Join(filepath.Dir(root), "met")

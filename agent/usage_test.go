@@ -9,7 +9,9 @@ import (
 )
 
 func TestBrainCannotSupplyCallerOwnedUsageData(t *testing.T) {
-	dir, product, ledger := changedProduct(t)
+	t.Parallel()
+	p := changedProduct(t)
+	dir, product, ledger := p.dir, p.product, p.ledger
 	usageLedger := filepath.Join(dir, "usage-ledger")
 	brain := writeBrain(t, dir, `#!/bin/sh
 log="$HOME/refusals"
@@ -20,7 +22,7 @@ verilex run --claim store-opened --change forged-by-brain 2>> "$log"; echo "exit
 verilex run --claim store-opened --change=forged-by-brain 2>> "$log"; echo "exit $?" >> "$log"
 verilex run --claim store-opened > "$HOME/accepted"
 `)
-	run := launchKeptEnv(t, dir, coreBin, brain, []string{"VERILEX_USAGE_LEDGER=" + usageLedger},
+	run := launchKeptEnv(t, dir, coreBin, brain, append(p.env(), "VERILEX_USAGE_LEDGER="+usageLedger),
 		"--project", product, "--ledger", ledger, "--intent", "prove the store opens", "--harness", "stub", "--model", "stub")
 	var doc runDoc
 	if run.code != 0 || json.Unmarshal([]byte(run.stdout), &doc) != nil || doc.Verdict != "green" {

@@ -48,6 +48,7 @@ func stale(word, pinned, current string) string {
 // entry points and pinned states. Layout and order never change it; any change to what it
 // says is a new version, and a word pinned to the old one is refused before anything starts.
 func TestClaimFingerprintIsStableAndFollowsItsIdentity(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	path := claimFile(root, "item-added")
 	original := read(t, path)
@@ -123,6 +124,7 @@ func TestClaimFingerprintIsStableAndFollowsItsIdentity(t *testing.T) {
 // Rule: a pass is evidence only for the claim version it ran against, on a fresh instance and
 // on a kept one.
 func TestPassOnOneClaimVersionIsNotReusedForTheNext(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	v1 := pinOf(t, root, "item-added")
 	first := green(t, root, nil, chain)
@@ -163,6 +165,7 @@ func TestPassOnOneClaimVersionIsNotReusedForTheNext(t *testing.T) {
 // claim is reviewed; edits around them flag nothing. A review that leaves the claim's identity
 // alone keeps its version, so every pass recorded for it stands.
 func TestChangedSourceRequirementFlagsClaimForReview(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	v1 := pinOf(t, root, "item-added")
 	first := green(t, root, nil, chain)
@@ -240,6 +243,7 @@ func TestChangedSourceRequirementFlagsClaimForReview(t *testing.T) {
 // sentence moved to another step, an id left only as a mention, or a claim mapped to a sentence
 // of another sub-feature asks for review, so no word that proves the claim skips.
 func TestClaimRequirementsStayInsideTheirSubFeature(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	green(t, root, nil, chain)
 	green(t, root, nil, chain, "--fresh")
@@ -280,6 +284,7 @@ func TestClaimRequirementsStayInsideTheirSubFeature(t *testing.T) {
 // even inside a Run sentence, asks for review, so a rule written outside a requirement sentence
 // is never missed. The reviewer pins the new prose; the version stays and the next run is live.
 func TestProseChangeInSubFeatureFlagsClaimForReview(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	green(t, root, nil, chain)
 	items := feature(root, "items.md")
@@ -324,6 +329,7 @@ func TestProseChangeInSubFeatureFlagsClaimForReview(t *testing.T) {
 // inside a fenced block of the sub-feature asks for review too, a tilde fence and a fence right
 // after the step included, while an edit to an inline command does not.
 func TestDatedRulesAndFencedBlocksFlagClaimForReview(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	green(t, root, nil, chain)
 	items := feature(root, "items.md")
@@ -389,6 +395,7 @@ func TestDatedRulesAndFencedBlocksFlagClaimForReview(t *testing.T) {
 // with judged live uses that was never onboarded, or a word pinned to an older version covers
 // nothing, so it can never clear another claim's review.
 func TestOnlyCuratedClaimsCoverRequirements(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	green(t, root, nil, chain)
 	items := feature(root, "items.md")
@@ -436,6 +443,7 @@ func TestOnlyCuratedClaimsCoverRequirements(t *testing.T) {
 // other claim's review until the word is onboarded again over the new sources, and onboarding
 // rejects a claim that maps a step its evidence contract does not prove.
 func TestClaimCoversOnlySubFeaturesItsWordWasCuratedFor(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	green(t, root, nil, chain)
 	items := feature(root, "items.md")
@@ -464,6 +472,7 @@ func TestClaimCoversOnlySubFeaturesItsWordWasCuratedFor(t *testing.T) {
 // Rule: a claim pins the order of reality for every word that proves it. A variant word that
 // declares no states of its own still cannot run before the states its claim requires.
 func TestChainBreakingAPinnedRuleIsRefusedBeforeLaunch(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	pin := pinOf(t, root, "item-added")
 	dir := filepath.Join(root, ".verilex", "words", "item-put")

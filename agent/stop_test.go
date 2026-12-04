@@ -18,6 +18,7 @@ import (
 // child holds a lock on a file in the brain's home for as long as it lives, so the lock comes free
 // exactly when it is gone.
 func TestNoChildOfTheBrainOutlivesTheRun(t *testing.T) {
+	t.Parallel()
 	escape := `python3 -c '
 import fcntl, os, time
 os.setsid()
@@ -37,6 +38,7 @@ while [ ! -e "$HOME/locked" ]; do sleep 0.05; done
 		{"brain kills the sandbox's first process", escape + "kill -9 $PPID\nsleep 60\n", "5s", "inconclusive: brain exited: exit status 137", 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if tc.linuxOnly && runtime.GOOS != "linux" {
 				t.Skip("on macOS a brain that kills the sandbox's first process can leave a setsid child behind: docs/sandbox.md lists the limit and its workarounds")
 			}
@@ -67,6 +69,7 @@ while [ ! -e "$HOME/locked" ]; do sleep 0.05; done
 // can signal a process outside its sandbox, as it can when no sandbox holds it, because there
 // ending the sandbox signals every pid.
 func TestSandboxInitEndsTheBrainWhenAskedToStop(t *testing.T) {
+	t.Parallel()
 	cfgRead, cfgWrite, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)

@@ -621,7 +621,20 @@ func (d *dirFD) removeAll(name string) error {
 		}
 		return nil
 	}
+	// Removing an empty directory needs only write access on d, so a directory a word left
+	// without owner access goes at once; only one that holds entries is opened.
+	if err := unlinkatRaw(d.fd, name, unix.AT_REMOVEDIR); err == nil || err == unix.ENOENT {
+		return nil
+	} else if err != unix.ENOTEMPTY && err != unix.EEXIST {
+		return &fs.PathError{Op: "remove", Path: filepath.Join(d.path, name), Err: err}
+	}
 	sub, err := d.openSubdir(name)
+	if errors.Is(err, fs.ErrPermission) && !errors.Is(err, errLink) && int(st.Uid) == os.Geteuid() {
+		// A word closed a directory it left full: verilex gives its owner access back to empty it.
+		if chmodErr := d.chmodNoFollow(name, uint32(st.Mode)&0o7777|0o700); chmodErr == nil {
+			sub, err = d.openSubdir(name)
+		}
+	}
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil

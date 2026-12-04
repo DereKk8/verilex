@@ -82,6 +82,9 @@ var plants = map[string]struct{ plant, effect string }{
 	"lock-read-only":                  {`chmod 400 "$run/run.lock"`, "green"},
 	"lock-closed":                     {`chmod 000 "$run/run.lock"`, "green"},
 	"record-dir":                      {`rm -f "$run/run.json" && mkdir "$run/run.json"`, "green"},
+	"record-closed-dir":               {`rm -f "$run/run.json" && mkdir -m 000 "$run/run.json"`, "green"},
+	"record-closed-full-dir":          {`rm -f "$run/run.json" && mkdir "$run/run.json" && : > "$run/run.json/x" && chmod 000 "$run/run.json"`, "green"},
+	"lock-closed-dir":                 {`rm -f "$run/run.lock" && mkdir -m 000 "$run/run.lock"`, "green"},
 }
 
 // plantingWord adds a word that leaves plant in its run directory and passes.
@@ -132,6 +135,8 @@ func TestCleanupDestinationPlantedByWord(t *testing.T) {
 		checked := func(t *testing.T, root string, done output, record runner.Record, keep bool) {
 			t.Helper()
 			equal(t, record.Cleanup, "done")
+			// Whatever the word left, every run of the project can still be listed.
+			equal(t, verilex(t, root, nil, "runs").code, 0)
 			if !blocked(keep) {
 				equal(t, done.code, 0)
 				equal(t, *record.Verdict, "green")

@@ -2,12 +2,14 @@
 package runner
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"math"
@@ -555,7 +557,17 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 		if err != nil {
 			return err
 		}
-		if _, err := scan(evidence, p, holdLeak(record, dir, record.Run, "cleanup")); err != nil {
+		prior, err := scan(evidence, p, holdLeak(record, dir, record.Run, "cleanup", Scan{}))
+		if err != nil {
+			return err
+		}
+		// A verilex from before leaks were held redacted a teardown's leak and, when its cleanup
+		// failed, saved it nowhere: only the marker it left shows the leak.
+		if prior.Cause() == "" && !slices.ContainsFunc(record.Held, func(h HeldLeak) bool { return h.Run == record.Run && h.Step == "cleanup" }) {
+			prior.Leak = markedEntry(evidence)
+		}
+		// Evidence verilex cannot read is a cause too, and this teardown may remove it.
+		if err := holdCause(record, dir, record.Run, "cleanup", prior, Scan{}); err != nil {
 			return err
 		}
 	}
@@ -602,7 +614,7 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 	if err != nil {
 		return err
 	}
-	f.Scan, err = scan(evidence, p, holdLeak(record, dir, record.Run, "cleanup"))
+	f.Scan, err = scan(evidence, p, holdLeak(record, dir, record.Run, "cleanup", Scan{}))
 	if err != nil {
 		return err
 	}
@@ -691,11 +703,11 @@ func writable(dir string, names ...string) bool {
 // changed since (see startCleanup).
 func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp, earlier bool) (string, error) {
 	type frameKey struct{ run, step string }
-	held := map[frameKey]Scan{}
+	held := map[frameKey]HeldLeak{}
 	addHeld := func(items []HeldLeak) {
 		for _, h := range items {
-			if k := (frameKey{h.Run, h.Step}); h.Cause() != "" && held[k] == (Scan{}) {
-				held[k] = h.Scan
+			if k := (frameKey{h.Run, h.Step}); h.Cause() != "" && held[k].Cause() == "" {
+				held[k] = h
 			}
 		}
 	}
@@ -728,20 +740,23 @@ func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp, earlie
 		for i := range frames {
 			stored := frames[i].Scan
 			passed := frames[i].Exit != nil && *frames[i].Exit == 0
-			// A cause an earlier cleanup saved on a kept frame step, newest first, then the leak an
-			// interrupted cleanup held. It is held before the scan, which can fail.
+			// The newer of a cause an earlier cleanup saved on a kept frame step and the leak an
+			// interrupted cleanup held: the held leak when the record still holds what it held
+			// over, else the saved cause. It is held before the scan, which can fail.
 			var earlierCause Scan
+			h, ok := held[frameKey{run, frames[i].Step}]
 			if kept && stored.Cause() != "" && (passed || unknown(run, frames[i].Step, stored, frames[i].Evidence)) {
 				earlierCause = stored
-			} else if h, ok := held[frameKey{run, frames[i].Step}]; ok {
-				earlierCause = h
+			}
+			if ok && (earlierCause.Cause() == "" || h.Over != nil && *h.Over == stored) {
+				earlierCause = h.Scan
 			}
 			if earlierCause.Cause() != "" {
-				if err := holdCause(record, dir, run, frames[i].Step, earlierCause); err != nil {
+				if err := holdCause(record, dir, run, frames[i].Step, earlierCause, stored); err != nil {
 					return false, err
 				}
 			}
-			found, err := scan(frames[i].Evidence, patterns, holdLeak(record, dir, run, frames[i].Step))
+			found, err := scan(frames[i].Evidence, patterns, holdLeak(record, dir, run, frames[i].Step, stored))
 			if err != nil {
 				return false, err
 			}
@@ -755,7 +770,7 @@ func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp, earlie
 			if found.Cause() == "" {
 				continue
 			}
-			if err := holdCause(record, dir, run, frames[i].Step, found); err != nil {
+			if err := holdCause(record, dir, run, frames[i].Step, found, stored); err != nil {
 				return false, err
 			}
 			changed = changed || found != stored
@@ -850,13 +865,15 @@ func pathPresent(path string) bool {
 // as inconclusive with that leak and the frame step that held it. A cleanup killed or failed after
 // the redaction no longer finds the secret when it is retried, so the leak and its frame must
 // already be on the record.
-func holdLeak(record *Record, dir, run, step string) func(Scan) error {
+func holdLeak(record *Record, dir, run, step string, over Scan) func(Scan) error {
 	return func(found Scan) error {
-		return holdCause(record, dir, run, step, found)
+		return holdCause(record, dir, run, step, found, over)
 	}
 }
 
-func holdCause(record *Record, dir, run, step string, found Scan) error {
+// holdCause holds found as the leak of the run's frame step, over the cause that frame step's
+// record holds now.
+func holdCause(record *Record, dir, run, step string, found, over Scan) error {
 	cause := found.Cause()
 	if cause == "" {
 		return nil
@@ -870,10 +887,10 @@ func holdCause(record *Record, dir, run, step string, found Scan) error {
 	if run != "" && step != "" {
 		idx := slices.IndexFunc(record.Held, func(h HeldLeak) bool { return h.Run == run && h.Step == step })
 		if idx < 0 {
-			record.Held = append(record.Held, HeldLeak{Run: run, Step: step, Scan: found})
+			record.Held = append(record.Held, HeldLeak{Run: run, Step: step, Scan: found, Over: &over})
 			changed = true
-		} else if record.Held[idx].Scan != found {
-			record.Held[idx].Scan = found
+		} else if h := &record.Held[idx]; h.Scan != found || h.Over == nil || *h.Over != over {
+			h.Scan, h.Over = found, &over
 			changed = true
 		}
 	}
@@ -963,12 +980,20 @@ func evidenceDigest(dir string) string {
 			}
 			fmt.Fprintf(h, "%q\n", target)
 		case entry.Type().IsRegular():
-			data, err := os.ReadFile(path)
+			info, err := entry.Info()
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(h, "%d\n", len(data))
-			h.Write(data)
+			// A redaction can restore the bytes a late write replaced, but it rewrites the file.
+			fmt.Fprintf(h, "%d %d\n", info.Size(), info.ModTime().UnixNano())
+			file, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			defer file.Close()
+			if _, err = io.Copy(h, file); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -976,4 +1001,26 @@ func evidenceDigest(dir string) string {
 		return ""
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// markedEntry names the first entry under dir whose name or content holds the redaction marker,
+// or "" when none does or dir cannot be read.
+func markedEntry(dir string) string {
+	found := ""
+	_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || found != "" {
+			return nil
+		}
+		if path != dir && strings.Contains(entry.Name(), redacted) {
+			found = entry.Name()
+			return nil
+		}
+		if entry.Type().IsRegular() {
+			if data, err := os.ReadFile(path); err == nil && bytes.Contains(data, []byte(redacted)) {
+				found = entry.Name()
+			}
+		}
+		return nil
+	})
+	return found
 }

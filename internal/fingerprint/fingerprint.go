@@ -165,10 +165,12 @@ func file(path string, info fs.FileInfo, perm func(fs.FileInfo) fs.FileMode) (st
 }
 
 // RecordedPerm is the permission a fingerprint stores.
-// Git stores a regular file as 0755 when the owner execute bit is set, and as
-// 0644 otherwise. Group and other execute bits, and every write bit, are not
-// stored. Git stores no directory mode, so a directory is always 0755, the
-// mode already written for a canonical tree.
+// A directory is always 0755, because Git stores no directory mode.
+// A regular file with the owner execute bit set is 0755, and one with no
+// execute bit is 0644, so checkouts that differ only by umask write or read
+// bits share one digest. When owner execute is absent, group and other
+// execute bits stay in the mode (0644 | perm&0011): root or a non-owner can
+// still execute such a file, so 0654 must not share a digest with 0644.
 func RecordedPerm(info fs.FileInfo) fs.FileMode {
 	if info.IsDir() {
 		return 0o755
@@ -176,7 +178,7 @@ func RecordedPerm(info fs.FileInfo) fs.FileMode {
 	if info.Mode().Perm()&0o100 != 0 {
 		return 0o755
 	}
-	return 0o644
+	return 0o644 | info.Mode().Perm()&0o011
 }
 
 // Of is the sha256 of a text, in hex.

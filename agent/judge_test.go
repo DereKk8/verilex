@@ -127,7 +127,7 @@ func TestJudgmentIsReusedUntilItsStampDrifts(t *testing.T) {
 		if err != nil || !strings.Contains(string(data), old) {
 			t.Fatalf("%s lacks %q: %v", path, old, err)
 		}
-		if err = os.WriteFile(path, []byte(strings.Replace(string(data), old, new, 1)), 0o644); err != nil {
+		if err = writeNoFork(path, []byte(strings.Replace(string(data), old, new, 1)), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -153,7 +153,7 @@ func TestJudgmentIsReusedUntilItsStampDrifts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = os.WriteFile(judgeCopy, append(data, []byte("# another judge\n")...), 0o700); err != nil {
+			if err = writeNoFork(judgeCopy, append(data, []byte("# another judge\n")...), 0o700); err != nil {
 				t.Fatal(err)
 			}
 		}, []string{"--intent", apple, "--judge", judgeCopy}, 8},
@@ -167,7 +167,7 @@ func TestJudgmentIsReusedUntilItsStampDrifts(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err = os.WriteFile(path, []byte(strings.Replace(string(data), `"coverage": "full"`, `"coverage": "none"`, 1)), 0o600); err != nil {
+				if err = writeNoFork(path, []byte(strings.Replace(string(data), `"coverage": "full"`, `"coverage": "none"`, 1)), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -196,11 +196,11 @@ func TestJudgeThatHangsEndsWithTheBudget(t *testing.T) {
 	dir := t.TempDir()
 	fake := writeFake(t, dir, fakeFiles{ticket: []byte(`{"intent":"prove the store opens","harness":"stub","model":"stub","effort":"low","time_budget":"1s","from":{}}` + "\n")})
 	hang := filepath.Join(dir, "judge-hang")
-	if err := os.WriteFile(hang, []byte("#!/bin/sh\nexec sleep 30\n"), 0o700); err != nil {
+	if err := writeNoFork(hang, []byte("#!/bin/sh\nexec sleep 30\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	ticket := filepath.Join(dir, "ticket.yaml")
-	if err := os.WriteFile(ticket, []byte("intent: prove the store opens\n"), 0o600); err != nil {
+	if err := writeNoFork(ticket, []byte("intent: prove the store opens\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Now()
@@ -229,7 +229,7 @@ func TestJudgePathIsTheLaunchersFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = os.WriteFile(filepath.Join(dir, "judge"), script, 0o700); err != nil {
+			if err = writeNoFork(filepath.Join(dir, "judge"), script, 0o700); err != nil {
 				t.Fatal(err)
 			}
 			// A program named judge on PATH that answers full for every intent.
@@ -238,7 +238,7 @@ func TestJudgePathIsTheLaunchersFile(t *testing.T) {
 			if err = os.MkdirAll(bin, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err = os.WriteFile(filepath.Join(bin, "judge"), []byte(wrong), 0o700); err != nil {
+			if err = writeNoFork(filepath.Join(bin, "judge"), []byte(wrong), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			brain := writeBrain(t, dir, "#!/bin/sh\nverilex run --json --claim store-opened\n")
@@ -300,7 +300,7 @@ func TestOnlyAnIntentNeedsTheJudgmentStore(t *testing.T) {
 				if err = os.MkdirAll(store, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if err = os.WriteFile(filepath.Join(store, "probe"), []byte("judgment\n"), 0o600); err != nil {
+				if err = writeNoFork(filepath.Join(store, "probe"), []byte("judgment\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 				argv = append(argv, "--judgments", store)

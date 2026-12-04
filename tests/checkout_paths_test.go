@@ -414,7 +414,7 @@ func TestExecuteBitChangesAcrossIdentitiesNeverReuseGreen(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(dest, data, info.Mode().Perm())
+		return writeNoFork(dest, data, info.Mode().Perm())
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -423,7 +423,7 @@ func TestExecuteBitChangesAcrossIdentitiesNeverReuseGreen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(base, "verilex"), binBytes, 0o755); err != nil {
+	if err := writeNoFork(filepath.Join(base, "verilex"), binBytes, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for _, sub := range []string{"state", "stores", "config", "tmp", filepath.Join("tmp", "pycache")} {

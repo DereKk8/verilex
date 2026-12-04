@@ -70,13 +70,13 @@ func TestSignalDuringLookupIsInterrupted(t *testing.T) {
 			fake := writeFake(t, dir, fakeFiles{ticket: ticketJSON("stub", "stub")})
 			slow := filepath.Join(dir, "slow-verilex")
 			body := "#!/bin/sh\ntouch \"" + dir + "/asked\"\nfor a in \"$@\"; do [ \"$a\" = " + sub + " ] && sleep 30; done\nexec " + fake + " \"$@\"\n"
-			if err := os.WriteFile(slow, []byte(body), 0o700); err != nil {
+			if err := writeNoFork(slow, []byte(body), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			args := []string{"--intent", "prove the store opens", "--harness", "stub", "--model", "stub"}
 			if sub == "ticket" {
 				ticket := filepath.Join(dir, "ticket.yaml")
-				if err := os.WriteFile(ticket, []byte("intent: prove the store opens\nharness: stub\nmodel: stub\neffort: low\n"), 0o600); err != nil {
+				if err := writeNoFork(ticket, []byte("intent: prove the store opens\nharness: stub\nmodel: stub\neffort: low\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 				args = []string{"--ticket", ticket}

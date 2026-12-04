@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -116,7 +117,7 @@ func TestSkillIntentAndSuggestionsReachTheBrain(t *testing.T) {
 	dir := t.TempDir()
 	gitRepo(t, filepath.Join(dir, "project"), "notes.txt")
 	skill := filepath.Join(dir, "SKILL.md")
-	if err := os.WriteFile(skill, []byte("SKILL-MARKER-7\nwhen to use verilex\n"), 0o600); err != nil {
+	if err := writeNoFork(skill, []byte("SKILL-MARKER-7\nwhen to use verilex\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	fake := writeFake(t, dir, fakeFiles{
@@ -195,7 +196,7 @@ func TestRealHarnessStaysOptIn(t *testing.T) {
 	driver := writeBrain(t, dir, "#!/bin/sh\ntouch \"$TOUCHED\"\n")
 	t.Setenv("TOUCHED", touched)
 	templates := filepath.Join(dir, "harnesses.json")
-	if err := os.WriteFile(templates, []byte(`{"claude-code":["`+driver+`"]}`), 0o600); err != nil {
+	if err := writeNoFork(templates, []byte(`{"claude-code":["`+driver+`"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	fake := writeFake(t, dir, fakeFiles{ticket: ticketJSON("claude-code", "claude-opus")})
@@ -316,7 +317,7 @@ func TestBoundaryPassesOnThisRepoAndFailsOnAHarnessNameOrImport(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			if err := writeNoFork(path, []byte(body), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -355,7 +356,7 @@ func TestTimeBudgetWithoutAVerdictIsInconclusive(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	dir := t.TempDir()
 	ticket := filepath.Join(dir, "ticket.yaml")
-	if err := os.WriteFile(ticket, []byte("intent: prove the store opens\nharness: stub\nmodel: stub\neffort: low\ntime_budget: 200ms\n"), 0o600); err != nil {
+	if err := writeNoFork(ticket, []byte("intent: prove the store opens\nharness: stub\nmodel: stub\neffort: low\ntime_budget: 200ms\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	brain := writeBrain(t, dir, "#!/bin/sh\n"+overrunBrain)
@@ -432,7 +433,7 @@ esac
 func writeFake(t *testing.T, dir string, files fakeFiles) string {
 	t.Helper()
 	path := filepath.Join(dir, "fake-verilex")
-	if err := os.WriteFile(path, []byte(fakeScript), 0o700); err != nil {
+	if err := writeNoFork(path, []byte(fakeScript), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	write := func(name string, body []byte) string {
@@ -440,7 +441,7 @@ func writeFake(t *testing.T, dir string, files fakeFiles) string {
 		if body == nil {
 			body = []byte("{}\n")
 		}
-		if err := os.WriteFile(p, body, 0o600); err != nil {
+		if err := writeNoFork(p, body, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		return p
@@ -487,7 +488,7 @@ func writeBrain(t *testing.T, dir, body string) string {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "brain")
-	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+	if err := writeNoFork(path, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -537,7 +538,7 @@ func launchEnv(dir, verilex, brain string, env []string, args ...string) (string
 func launcherArgs(dir, verilex, brain string, args ...string) ([]string, error) {
 	skill := filepath.Join(dir, "skill.md")
 	if _, err := os.Stat(skill); err != nil {
-		if err = os.WriteFile(skill, []byte("skill text\n"), 0o600); err != nil {
+		if err = writeNoFork(skill, []byte("skill text\n"), 0o600); err != nil {
 			return nil, err
 		}
 	}
@@ -645,7 +646,7 @@ func launchHeldEnv(t *testing.T, dir, verilex, brain string, env []string, args 
 // release lets the held brain go on and waits for the launcher.
 func (h held) release(t *testing.T) kept {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(h.root, "brain", "home", "release"), nil, 0o600); err != nil {
+	if err := writeNoFork(filepath.Join(h.root, "brain", "home", "release"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	run := <-h.done
@@ -748,7 +749,7 @@ const overrun = `i=0; while [ ! -f "$HOME/release" ] && [ $i -lt 400 ]; do sleep
 func stoppedAtBudgetEnd(t *testing.T, run kept) {
 	t.Helper()
 	home := filepath.Join(run.root, "brain", "home")
-	if err := os.WriteFile(filepath.Join(home, "release"), nil, 0o600); err != nil {
+	if err := writeNoFork(filepath.Join(home, "release"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(500 * time.Millisecond)
@@ -811,7 +812,7 @@ func copyProduct(t *testing.T, dir string) string {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(dest, data, info.Mode().Perm())
+		return writeNoFork(dest, data, info.Mode().Perm())
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -843,4 +844,30 @@ func admit(t *testing.T, product, ledger string) {
 	for _, word := range []string{"store-open", "item-stored", "item-listed"} {
 		run("onboard", word)
 	}
+}
+
+// writeNoFork is os.WriteFile for every file these tests write. The tests write scripts that a child
+// process then executes, while other goroutines of the test binary may fork. A process forked while
+// a file is open for writing inherits the write descriptor until it execs, and an exec of the file
+// in that window fails with "text file busy" (https://go.dev/issue/22315). Go's fork takes
+// syscall.ForkLock for writing, so holding it for reading keeps forks out of that window.
+func writeNoFork(path string, data []byte, mode fs.FileMode) error {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	return os.WriteFile(path, data, mode)
+}
+
+// appendFile appends text to an existing file under the same lock as writeNoFork.
+func appendFile(path, text string) error {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(text)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }

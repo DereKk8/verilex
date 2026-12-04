@@ -287,7 +287,7 @@ verilex run --named store-opened > /dev/null
 	// The helper starts the launcher on a new terminal, the way a shell would, and prints all the
 	// terminal showed. TTY_PATH is that terminal's device.
 	helper := filepath.Join(dir, "terminal.py")
-	if err = os.WriteFile(helper, []byte(terminalHelper), 0o600); err != nil {
+	if err = writeNoFork(helper, []byte(terminalHelper), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	tmp := runTemp(t)
@@ -386,12 +386,7 @@ func gitStatus(t *testing.T, dir string) string {
 
 func appendLine(t *testing.T, path, line string) {
 	t.Helper()
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if _, err = f.WriteString(line); err != nil {
+	if err := appendFile(path, line); err != nil {
 		t.Fatal(err)
 	}
 }

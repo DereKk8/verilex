@@ -283,6 +283,29 @@ func TestSameHomeIsRefused(t *testing.T) {
 	}
 }
 
+// Launches that start at once in one dir, as TestParallelRunsKeepSeparateHomesAndSharedLedger's
+// do, each read a whole skill, never one a sibling is still writing.
+func TestParallelLaunchersReadAWholeSkill(t *testing.T) {
+	for range 200 {
+		dir := t.TempDir()
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				argv, err := launcherArgs(dir, coreBin, "", "--project", dir)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				data, err := os.ReadFile(argv[slices.Index(argv, "--skill")+1])
+				if err != nil || string(data) != "skill text\n" {
+					t.Errorf("skill read %q, %v; want the whole skill", data, err)
+				}
+			})
+		}
+		wg.Wait()
+	}
+}
+
 func TestParallelRunsKeepSeparateHomesAndSharedLedger(t *testing.T) {
 	t.Parallel()
 	p := admittedProduct(t)
@@ -597,7 +620,20 @@ func launchEnv(dir, verilex, brain string, env []string, args ...string) (string
 func launcherArgs(dir, verilex, brain string, args ...string) ([]string, error) {
 	skill := filepath.Join(dir, "skill.md")
 	if _, err := os.Stat(skill); err != nil {
-		if err = writeNoFork(skill, []byte("skill text\n"), 0o600); err != nil {
+		// Parallel launches in one dir can both write the skill. os.WriteFile empties the file
+		// before it writes, so a sibling launcher could read an empty skill: rename a whole file.
+		tmp, err := os.CreateTemp(dir, "skill-*.md")
+		if err != nil {
+			return nil, err
+		}
+		_, err = tmp.WriteString("skill text\n")
+		if cerr := tmp.Close(); err == nil {
+			err = cerr
+		}
+		if err == nil {
+			err = os.Rename(tmp.Name(), skill)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}

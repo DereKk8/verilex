@@ -526,7 +526,7 @@ func writeFake(t *testing.T, dir string, files fakeFiles) string {
 		shQuote(runs),
 	)
 	path := filepath.Join(dir, "fake-verilex")
-	if err := os.WriteFile(path, []byte(header+fakeScriptBody), 0o700); err != nil {
+	if err := writeNoFork(path, []byte(header+fakeScriptBody), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return path

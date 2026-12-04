@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
 )
@@ -216,6 +217,11 @@ func file(path string, info fs.FileInfo, perm func(fs.FileInfo) fs.FileMode, run
 			return "", err
 		}
 		fmt.Fprintf(sum, "runnable %t\n", can)
+		// A set-user-ID or set-group-ID file runs as its owner or group, so a green recorded
+		// before a chown or chgrp is not evidence for the identity it runs as now.
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && info.Mode()&(fs.ModeSetuid|fs.ModeSetgid) != 0 {
+			fmt.Fprintf(sum, "runs as %d:%d\n", st.Uid, st.Gid)
+		}
 	}
 	if _, err = io.Copy(sum, f); err != nil {
 		return "", err

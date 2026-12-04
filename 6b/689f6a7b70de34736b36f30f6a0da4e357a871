@@ -1,0 +1,108 @@
+{
+ "version": 1,
+ "summary": "Parallelizes tests/, agent/, and scripts/canary-guards, reuses one real onboarded baseline template per test binary, and trims redundant macOS leftover-scan syscalls so test-macos finishes in 5m51s under its 15-minute limit.",
+ "files": [
+  {
+   "path": "internal/runner/leftover_darwin.go",
+   "summary": "Skips redundant Getsid calls when leader is zero, skips scanning self, and avoids per-process buffer allocations in carries.",
+   "annotations": [
+    {
+     "newRange": [
+      32,
+      40
+     ],
+     "summary": "leftovers guards unix.Getsid behind leader > 0 so cleanup scans skip per-process Getsid syscalls.",
+     "rationale": "Because cleanup calls stopLeftovers with leader == 0, putting Getsid in the if initializer previously queried every OS process unnecessarily. Verified by macOS CI job 145128609355 (internal/runner and tests pass) and GOOS=darwin go vet.",
+     "author": "fm/verilex-macos-ci-time"
+    },
+    {
+     "newRange": [
+      85,
+      95
+     ],
+     "summary": "carries scans NUL-delimited environment entries in place instead of concatenating temporary byte slices per process.",
+     "rationale": "Because leftovers calls carries for every process owned by the current user on each word and cleanup step, scanning in place avoids per-process allocations while preserving exact entry matching. Verified by TestCarriesMatchesOnlyExactEnvEntries on macOS CI job 145128609355.",
+     "author": "fm/verilex-macos-ci-time"
+    }
+   ]
+  },
+  {
+   "path": "scripts/canary-guards",
+   "summary": "Runs independent canary guard scratch checkouts concurrently and collects their exit codes in deterministic order.",
+   "annotations": [
+    {
+     "newRange": [
+      10,
+      20
+     ],
+     "summary": "cleanup trap stops any background guard subshells before removing the scratch work directory.",
+     "rationale": "Because expect now launches canary cases in the background, early exit or interruption must terminate lingering subshells before rm -rf runs. Uses bash 3.2-safe array expansion for macOS; verified by shellcheck, local scripts/canary-guards, and macOS CI job 145128609355.",
+     "author": "fm/verilex-macos-ci-time"
+    },
+    {
+     "newRange": [
+      64,
+      86
+     ],
+     "summary": "expect launches each guard in the background and collect waits on all PIDs in registration order.",
+     "rationale": "Because each guard operates in its own scratch tree, git dir, and TMPDIR, running the attack cases concurrently with clean overlaps their work without weakening any check. Verified by local scripts/canary-guards and macOS CI job 145128609355 (63s total).",
+     "author": "fm/verilex-macos-ci-time"
+    }
+   ]
+  },
+  {
+   "path": "tests/onboarding_test.go",
+   "summary": "Builds one real onboarded tally baseline per test binary run and copies it per test instead of running 21 identical baselines.",
+   "annotations": [
+    {
+     "newRange": [
+      41,
+      109
+     ],
+     "summary": "baseline runs verilex run twice and onboards tally's three words once via sync.Once, then copies the tree and rewrites run.json paths per test.",
+     "rationale": "Because 21 tests started from identical onboarded tally copies, building one real baseline via the compiled binary under test cuts ~13% of tests/ CPU time while keeping real grouping seals, runs, and ledger state. Verified by full scripts/ci (identical package statement coverage) and macOS CI job 145128609355 (tests 187s).",
+     "author": "fm/verilex-macos-ci-time"
+    }
+   ]
+  },
+  {
+   "path": "agent/e2e_test.go",
+   "summary": "Removes global t.Setenv from writeFake and prepares one real admitted tally template in TestMain so agent tests run in parallel.",
+   "annotations": [
+    {
+     "newRange": [
+      83,
+      119
+     ],
+     "summary": "prepareAdmittedTemplate runs coreBin once in TestMain to produce a real admitted tally tree and ledger copied by tests.",
+     "rationale": "Because 12 agent tests ran identical tally onboarding setup before testing the launcher, sharing one real TestMain-built template eliminates redundant onboarding runs while preserving real grouping seals and non-empty ledger files. Verified by go test -race in agent/ and macOS CI job 145128609355 (54.1s).",
+     "author": "fm/verilex-macos-ci-time"
+    },
+    {
+     "newRange": [
+      517,
+      529
+     ],
+     "summary": "writeFake embeds per-test FAKE_* file paths inside the generated shell script instead of calling t.Setenv.",
+     "rationale": "Because t.Setenv forbids t.Parallel on the test and its ancestors, embedding shell-quoted paths in each test's fake-verilex script enables parallel execution across agent/. Verified by go test -race in agent/ on Linux and macOS CI job 145128609355.",
+     "author": "fm/verilex-macos-ci-time"
+    }
+   ]
+  },
+  {
+   "path": "agent/rule_test.go",
+   "summary": "Parallelizes non-launchTimed verdict-rule rows and isolates row 07's mutated product copy.",
+   "annotations": [
+    {
+     "newRange": [
+      20,
+      25
+     ],
+     "summary": "TestVerdictRule gives every row its own changedProduct copy and runs rows without endsAfter in parallel.",
+     "rationale": "Because row 06's passthrough sandbox lets the launcher's .verilex-agent-check-* probe land in its project, a shared product made sibling rows falsely inconclusive under load (zt-158 F1). One product per row removes the shared state, so row 07 no longer needs its own copy. Verified: load repeat on 8 CPUs failed row 18 on d8f0ad1 and passed on the fix (data/verilex-macos-ci-time/f1/load/summary.txt); scripts/ci green.",
+     "author": "fm/verilex-macos-ci-time"
+    }
+   ]
+  }
+ ]
+}

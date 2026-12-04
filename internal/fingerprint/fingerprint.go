@@ -57,9 +57,19 @@ func (part Part) Paths() []string {
 
 // Digest fingerprints the part's entries together, each like Tree but without interpreter caches.
 func (part Part) Digest() (string, error) {
+	return part.digest(RecordedPerm)
+}
+
+// LegacyDigest reproduces the full-mode binding digest written before Git-mode
+// normalization. Only an exact match can preserve an older admission.
+func (part Part) LegacyDigest() (string, error) {
+	return part.digest(func(info fs.FileInfo) fs.FileMode { return info.Mode().Perm() })
+}
+
+func (part Part) digest(perm func(fs.FileInfo) fs.FileMode) (string, error) {
 	lines := make([]string, len(part.Names))
 	for i, name := range part.Names {
-		digest, err := tree(filepath.Join(part.Dir, name), true)
+		digest, err := tree(filepath.Join(part.Dir, name), true, perm)
 		if err != nil {
 			return "", err
 		}
@@ -88,9 +98,9 @@ func Digests(p dictionary.Project) (map[string]string, error) {
 func Cache(name string) bool { return name == "__pycache__" }
 
 // Tree fingerprints a file or a whole directory tree: names, permissions and contents.
-func Tree(root string) (string, error) { return tree(root, false) }
+func Tree(root string) (string, error) { return tree(root, false, RecordedPerm) }
 
-func tree(root string, skipCaches bool) (string, error) {
+func tree(root string, skipCaches bool, perm func(fs.FileInfo) fs.FileMode) (string, error) {
 	info, err := os.Stat(root)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -99,7 +109,7 @@ func tree(root string, skipCaches bool) (string, error) {
 		return "", err
 	}
 	if !info.IsDir() {
-		return file(root, info)
+		return file(root, info, perm)
 	}
 	var lines strings.Builder
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
@@ -121,10 +131,10 @@ func tree(root string, skipCaches bool) (string, error) {
 			if entry.Type()&fs.ModeSymlink != 0 {
 				return fmt.Errorf("%s links to a directory", path)
 			}
-			fmt.Fprintf(&lines, "%q dir %o\n", rel, RecordedPerm(info))
+			fmt.Fprintf(&lines, "%q dir %o\n", rel, perm(info))
 			return nil
 		}
-		digest, err := file(path, info)
+		digest, err := file(path, info, perm)
 		if err != nil {
 			return err
 		}
@@ -137,7 +147,7 @@ func tree(root string, skipCaches bool) (string, error) {
 	return Of(lines.String()), nil
 }
 
-func file(path string, info fs.FileInfo) (string, error) {
+func file(path string, info fs.FileInfo, perm func(fs.FileInfo) fs.FileMode) (string, error) {
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("%s is not a regular file", path)
 	}
@@ -147,7 +157,7 @@ func file(path string, info fs.FileInfo) (string, error) {
 	}
 	defer f.Close()
 	sum := sha256.New()
-	fmt.Fprintf(sum, "file %o\n", RecordedPerm(info))
+	fmt.Fprintf(sum, "file %o\n", perm(info))
 	if _, err = io.Copy(sum, f); err != nil {
 		return "", err
 	}

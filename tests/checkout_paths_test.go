@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/DereKk8/verilex/internal/curation"
 	"github.com/DereKk8/verilex/internal/runner"
 )
 
@@ -232,6 +235,152 @@ func TestRemovingOwnerExecuteInvalidatesAdmissionAndStamp(t *testing.T) {
 	if after == before {
 		t.Fatalf("item-stored stamp still %s", before)
 	}
+}
+
+// This is the last main build before Git-mode normalization. Build the actual old
+// CLI so the regression tests read records the old onboarding flow really wrote.
+func legacyPermissionBinary(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "source.tar")
+	build := exec.Command("go", "build", "-C", dir, "-o", filepath.Join(dir, "verilex"), "./cmd/verilex")
+	// Strip GOFLAGS so scripts/ci's -cover flag does not instrument the old commit with a mismatched covmeta.
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "GOFLAGS=") {
+			build.Env = append(build.Env, entry)
+		}
+	}
+	for _, cmd := range []*exec.Cmd{
+		exec.Command("git", "-C", "..", "archive", "--format=tar", "--output="+archive, "70424d426ec0"),
+		exec.Command("tar", "-xf", archive, "-C", dir),
+		build,
+	} {
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %v\n%s", cmd.Args, err, out)
+		}
+	}
+	return filepath.Join(dir, "verilex")
+}
+
+func verilexBinary(t *testing.T, bin, root string, args ...string) output {
+	t.Helper()
+	cmd, stdout, stderr := command(root, nil, args...)
+	cmd.Path, cmd.Args[0] = bin, bin
+	filtered := make([]string, 0, len(cmd.Env))
+	for _, entry := range cmd.Env {
+		if !strings.HasPrefix(entry, "GOCOVERDIR=") {
+			filtered = append(filtered, entry)
+		}
+	}
+	cmd.Env = filtered
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return (&process{cmd, stdout, stderr}).wait(t)
+}
+
+func TestLegacyGroupWritableAdmissionSurvivesUpgrade(t *testing.T) {
+	old := legacyPermissionBinary(t)
+	root := product(t)
+	groupWritable(t, filepath.Join(root, ".verilex"))
+	for range 2 {
+		got := verilexBinary(t, old, root, "run", chain)
+		equal(t, got.code, 0)
+		contains(t, got.stdout, "green: 3 green")
+	}
+	for _, word := range []string{"store-open", "item-stored", "item-listed"} {
+		got := verilexBinary(t, old, root, "onboard", word)
+		equal(t, got.code, 0)
+		contains(t, got.stdout, "onboarded")
+	}
+	equal(t, verilexBinary(t, old, root, "check").stdout, "check: no drift (3 admitted)\n")
+
+	t.Run("unchanged", func(t *testing.T) {
+		equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (3 admitted)\n")
+		contains(t, verilex(t, root, nil, "index").stdout, "index tally: 3 active claim(s)")
+		used(t, root, chain)
+		contains(t, verilex(t, root, nil, "plan", chain).stdout, "plan: skip 3, run 0\n")
+	})
+
+	for _, c := range []struct {
+		name, path, reason string
+		mode               bool
+	}{
+		{"word byte", ".verilex/words/item-stored/word.md", "item-stored: the word's files changed since onboarding", false},
+		{"word mode", ".verilex/words/item-stored/word.md", "item-stored: the word's files changed since onboarding", true},
+		{"frame byte", ".verilex/frame/launch", "the frame changed since onboarding", false},
+		{"frame file mode", ".verilex/frame/refresh", "the frame changed since onboarding", true},
+		{"frame dir mode", ".verilex/frame", "the frame changed since onboarding", true},
+		{"shared byte", ".verilex/words/tally_word.py", "the shared word files changed since onboarding", false},
+		{"shared mode", ".verilex/words/tally_word.py", "the shared word files changed since onboarding", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(root, c.path)
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.mode {
+				bit := os.FileMode(0o100)
+				if info.IsDir() {
+					bit = 0o020
+				}
+				if err := os.Chmod(path, info.Mode().Perm()^bit); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := os.Chmod(path, info.Mode().Perm()); err != nil {
+						t.Fatal(err)
+					}
+				})
+			} else {
+				before := read(t, path)
+				write(t, path, before+"\n# changed after onboarding\n", info.Mode().Perm())
+				t.Cleanup(func() { write(t, path, before, info.Mode().Perm()) })
+			}
+			contains(t, verilex(t, root, nil, "check").stdout, c.reason)
+			contains(t, verilex(t, root, nil, "plan", chain).stdout, "plan: skip 0, run 3;")
+		})
+	}
+	equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (3 admitted)\n")
+
+	t.Run("claimless admission", func(t *testing.T) {
+		cRoot := product(t)
+		addWord(t, cRoot, "store-glanced", `echo '{"verdict": "pass", "observation": "fine"}'`+"\n")
+		groupWritable(t, filepath.Join(cRoot, ".verilex"))
+		for range 2 {
+			got := verilexBinary(t, old, cRoot, "run", "store-open | store-glanced")
+			equal(t, got.code, 0)
+			contains(t, got.stdout, "green: 2 green")
+		}
+		prop := verilexBinary(t, old, cRoot, "propose", "store-glanced")
+		equal(t, prop.code, 0)
+		packetPath := regexp.MustCompile(`packet: (\S+)`).FindStringSubmatch(prop.stdout)[1]
+		var packet curation.Packet
+		if err := json.Unmarshal([]byte(read(t, packetPath)), &packet); err != nil {
+			t.Fatal(err)
+		}
+		file := verdict(t, cRoot, `{"word": "store-glanced", "packet": "`+packet.ID+`", "verdict": "admit", "curator": "m"}`)
+		got := verilexBinary(t, old, cRoot, "admit", "store-glanced", "--verdict", file)
+		equal(t, got.code, 0)
+		equal(t, verilexBinary(t, old, cRoot, "check").stdout, "check: no drift (1 admitted)\n")
+
+		equal(t, verilex(t, cRoot, nil, "check").stdout, "check: no drift (1 admitted)\n")
+
+		wordFile := filepath.Join(cRoot, ".verilex", "words", "store-glanced", "word.md")
+		info, err := os.Stat(wordFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(wordFile, info.Mode().Perm()^0o100); err != nil {
+			t.Fatal(err)
+		}
+		contains(t, verilex(t, cRoot, nil, "check").stdout, "store-glanced: the word's files changed since admission")
+		if err := os.Chmod(wordFile, info.Mode().Perm()); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, verilex(t, cRoot, nil, "check").stdout, "check: no drift (1 admitted)\n")
+	})
 }
 
 func stampNamed(t *testing.T, stamps []string, name string) string {

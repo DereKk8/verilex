@@ -719,6 +719,47 @@ func TestExecuteBitChangesAcrossIdentitiesNeverReuseGreen(t *testing.T) {
 	})
 }
 
+// A set-group-ID file runs as its group, so moving it to another group with its mode restored
+// must not reuse a green recorded before the move: the word now runs as another identity.
+// Issue #172 (S4).
+func TestSetIDFileThatChangesGroupNeverReusesGreen(t *testing.T) {
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := slices.IndexFunc(groups, func(g int) bool { return g != os.Getegid() })
+	if other < 0 {
+		if runtime.GOOS == "linux" && os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatalf("the CI user is in no second group: %v", groups)
+		}
+		t.Skipf("the test user is in no second group (%v)", groups)
+	}
+	root := admittedSkippingCheckout(t)
+	run := filepath.Join(root, ".verilex", "words", "item-stored", "run")
+	setgid := os.FileMode(0o755) | os.ModeSetgid
+	if err := os.Chmod(run, setgid); err != nil {
+		t.Fatal(err)
+	}
+	admitted(t, root, "item-stored")
+	used(t, root, chain)
+	if plan := verilex(t, root, nil, "plan", chain).stdout; !strings.HasPrefix(plan, "plan: skip 3, run 0\n") {
+		t.Fatalf("plan before the group change: %q", plan)
+	}
+
+	if err := os.Chown(run, -1, groups[other]); err != nil {
+		t.Fatal(err)
+	}
+	// chown clears the set-group-ID bit; an ownership repair restores the mode.
+	if err := os.Chmod(run, setgid); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(run); err != nil || info.Mode() != setgid {
+		t.Fatalf("%s is not at %v after the group change: %v %v", run, setgid, info.Mode(), err)
+	}
+	equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (3 admitted)\n")
+	equal(t, verilex(t, root, nil, "plan", chain).stdout, "plan: skip 0, run 3; item-stored apple: word changed\n")
+}
+
 // Removing the owner execute bit from a file git recorded as executable changes the
 // admission digest and the proof stamp. word.md starts at 0644, so the test first
 // records it as executable and then returns it to 0644.
@@ -1030,6 +1071,9 @@ func TestLegacyGroupWritableAdmissionSurvivesUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 		equal(t, admission.WordDigest, packet.WordDigest)
+		if !maps.Equal(admission.Binding, packet.Binding) {
+			t.Fatalf("admission binding %v, not the judged %v", admission.Binding, packet.Binding)
+		}
 		info, err := os.Stat(wordFile)
 		if err != nil {
 			t.Fatal(err)

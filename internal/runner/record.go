@@ -3,8 +3,10 @@ package runner
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
@@ -215,19 +217,46 @@ func LedgerDir(project dictionary.Project) string {
 }
 
 func Save(dir string, record *Record) error {
+	if _, err := realDirectory(dir); err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err
 	}
+	// A word may plant a link at the temp record: remove it, and never open through one.
 	tmp := filepath.Join(dir, "run.json.tmp")
-	if err = os.WriteFile(tmp, append(data, '\n'), 0600); err != nil {
+	if info, err := os.Lstat(tmp); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		if err = os.Remove(tmp); err != nil {
+			return err
+		}
+	}
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(dir, "run.json"))
+	_, err = f.Write(append(data, '\n'))
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	// A word may have planted a directory at the record, which a rename cannot replace.
+	path := filepath.Join(dir, "run.json")
+	if info, err := os.Lstat(path); err == nil && info.IsDir() {
+		if err = os.RemoveAll(path); err != nil {
+			return err
+		}
+	}
+	return os.Rename(tmp, path)
 }
 
 func ReadRecord(path string) (Record, error) {
 	var record Record
+	if _, err := inDirectory(filepath.Dir(path), filepath.Base(path)); err != nil {
+		return record, err
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return record, err

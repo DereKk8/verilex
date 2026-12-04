@@ -3,7 +3,6 @@ package runner
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -151,7 +150,7 @@ const holdWait = 500 * time.Millisecond
 // read a run never refuse one another.
 func hold(project dictionary.Project, id string, mode int) (record Record, release func(), err error) {
 	dir := filepath.Join(RunsDir(project), id)
-	info, err := os.Stat(filepath.Join(dir, "run.json"))
+	info, err := inDirectory(dir, "run.json")
 	if id == "" || filepath.Base(id) != id || id == "." || id == ".." || err != nil || info.IsDir() {
 		return record, nil, fmt.Errorf("%s is not a run of %s", id, project.Name)
 	}

@@ -2,5 +2,5 @@
 
 package dictionary
 
-// SetIDSuppressed has no check on this system, so it reports the bits as honoured.
-func SetIDSuppressed(string) bool { return false }
+// SetIDExec has no check on this system.
+func SetIDExec(string) string { return "unknown" }

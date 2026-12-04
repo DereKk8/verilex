@@ -16,7 +16,7 @@ import (
 func TestSetIDThatExecIgnoresNeverReusesGreen(t *testing.T) {
 	root := admittedSkippingCheckout(t)
 	run := filepath.Join(root, ".verilex", "words", "item-stored", "run")
-	if dictionary.SetIDSuppressed(run) {
+	if dictionary.SetIDExec(run) != "honoured" {
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
 			t.Fatalf("set-ID bits are ignored for %s on the CI runner", run)
 		}

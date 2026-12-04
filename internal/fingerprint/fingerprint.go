@@ -218,9 +218,7 @@ func file(path string, info fs.FileInfo, perm func(fs.FileInfo) fs.FileMode, run
 		}
 		fmt.Fprintf(sum, "runnable %t\n", can)
 		// A set-user-ID or set-group-ID file runs as its owner or group, so a green recorded
-		// before a chown or chgrp is not evidence for the identity it runs as now. The bits
-		// apply only when exec honours them: not under no_new_privs or on a nosuid mount, and
-		// set-group-ID only with group execute.
+		// before a chown or chgrp is not evidence for the identity it runs as now.
 		if st, ok := info.Sys().(*syscall.Stat_t); ok && info.Mode()&(fs.ModeSetuid|fs.ModeSetgid) != 0 {
 			fmt.Fprintf(sum, "runs as %s\n", runsAs(path, info.Mode(), st.Uid, st.Gid))
 		}
@@ -277,16 +275,11 @@ func Of(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// runsAs names the user and group a set-ID file runs as when this process execs it, "caller"
-// for a bit that exec does not honour.
+// runsAs records the facts that decide which user and group a set-ID file runs as when this
+// process execs it: its owner and group, whether group execute is set (Linux applies
+// set-group-ID only with it, macOS without it), and whether exec applies the bits here. It
+// records the facts, never the identity they imply, so two states share a stamp only when every
+// fact matches, and a check that fails can never pass for one that succeeded.
 func runsAs(path string, mode fs.FileMode, uid, gid uint32) string {
-	honoured := !dictionary.SetIDSuppressed(path)
-	u, g := "caller", "caller"
-	if honoured && mode&fs.ModeSetuid != 0 {
-		u = fmt.Sprint(uid)
-	}
-	if honoured && mode&fs.ModeSetgid != 0 && mode.Perm()&0o010 != 0 {
-		g = fmt.Sprint(gid)
-	}
-	return u + ":" + g
+	return fmt.Sprintf("%d:%d, group execute %t, set-ID %s", uid, gid, mode.Perm()&0o010 != 0, dictionary.SetIDExec(path))
 }

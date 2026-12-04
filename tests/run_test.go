@@ -24,14 +24,22 @@ import (
 
 const chain = "store-open | item-stored apple | item-listed apple"
 
-var binary string
+var (
+	binary   string
+	workRoot string
+)
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "verilex-test-")
 	if err != nil {
 		panic(err)
 	}
-	binary = filepath.Join(dir, "verilex")
+	workRoot, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		os.RemoveAll(dir)
+		panic(err)
+	}
+	binary = filepath.Join(workRoot, "verilex")
 	cmd := exec.Command("go", "build", "-o", binary, "../cmd/verilex")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		os.RemoveAll(dir)

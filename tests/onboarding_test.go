@@ -2,6 +2,8 @@ package tests
 
 import (
 	"encoding/json"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,14 +38,99 @@ func decision(t *testing.T, root, word string) grouping.Decision {
 
 func groupingFile(root string) string { return filepath.Join(root, ".verilex", "grouping.yaml") }
 
-// baseline onboards tally's three words for real: two uses of the default chain, then onboarding.
+var (
+	baselineOnce sync.Once
+	baselineBase string
+	baselineErr  error
+)
+
+func copyDirTree(src, dst string, rewrite func(rel string, data []byte) []byte) error {
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		dest := filepath.Join(dst, rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.MkdirAll(dest, info.Mode().Perm())
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if rewrite != nil {
+			data = rewrite(rel, data)
+		}
+		return os.WriteFile(dest, data, info.Mode().Perm())
+	})
+}
+
+func prepareBaseline() {
+	base := filepath.Join(workRoot, "baseline")
+	root := filepath.Join(base, "tally")
+	if err := copyDirTree("fixtures/tally", root, nil); err != nil {
+		baselineErr = err
+		return
+	}
+	if err := os.Mkdir(filepath.Join(base, "stores"), 0700); err != nil {
+		baselineErr = err
+		return
+	}
+	run := func(args ...string) error {
+		cmd, stdout, stderr := command(root, nil, args...)
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("baseline %v: %w\n%s%s", args, err, stdout.String(), stderr.String())
+		}
+		return nil
+	}
+	for range 2 {
+		if err := run("run", chain); err != nil {
+			baselineErr = err
+			return
+		}
+	}
+	for _, word := range []string{"store-open", "item-stored", "item-listed"} {
+		if err := run("onboard", word); err != nil {
+			baselineErr = err
+			return
+		}
+	}
+	baselineBase = base
+}
+
+// baseline copies a real onboarded tally baseline (two uses of the default chain, then onboarding
+// of tally's three words, built once per test run by the compiled binary under test).
 func baseline(t *testing.T) string {
 	t.Helper()
-	root := product(t)
-	used(t, root, chain)
-	used(t, root, chain)
-	for _, word := range []string{"store-open", "item-stored", "item-listed"} {
-		onboard(t, root, word)
+	baselineOnce.Do(prepareBaseline)
+	if baselineErr != nil {
+		t.Fatal(baselineErr)
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "tally")
+	if err := copyDirTree(filepath.Join(baselineBase, "tally"), root, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyDirTree(filepath.Join(baselineBase, "state"), filepath.Join(base, "state"), func(rel string, data []byte) []byte {
+		if filepath.Base(rel) == "run.json" {
+			return []byte(strings.ReplaceAll(string(data), baselineBase, base))
+		}
+		return data
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(base, "stores"), 0700); err != nil {
+		t.Fatal(err)
 	}
 	return root
 }

@@ -502,13 +502,15 @@ func cleanup(project dictionary.Project, id string, out io.Writer, refuse func(e
 		fmt.Fprintf(out, "verilex: %s launched nothing; it relied on stamps\n", id)
 		return 0
 	}
-	before := record.Verdict
+	// An earlier cleanup that was interrupted after it found a leak already made the run
+	// inconclusive, but nobody was told.
+	before, held := record.Verdict, record.Late
 	if err = runner.Cleanup(project, &record, dir); err != nil {
 		return refuse(err)
 	}
 	// Tearing the instance down can show that the run's evidence is not to be trusted, such as a
 	// secret a process the run left behind wrote after verilex scanned it.
-	if record.Verdict != nil && *record.Verdict == verdict.Inconclusive && (before == nil || *before != verdict.Inconclusive) && record.Reason != nil {
+	if record.Verdict != nil && *record.Verdict == verdict.Inconclusive && (before == nil || *before != verdict.Inconclusive || held != "") && record.Reason != nil {
 		fmt.Fprintf(out, "cleanup: %s; %s is now inconclusive: %s\n", record.Cleanup, id, *record.Reason)
 		return 2
 	}

@@ -435,7 +435,7 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 		}
 	}
 	judged := verdict.Judge(code, written, step.Word.Timeout)
-	found, err := scan(evidence, r.patterns)
+	found, err := scan(evidence, r.patterns, nil)
 	if err != nil {
 		return WordRecord{}, err
 	}
@@ -477,7 +477,7 @@ func (r *Run) frame(step, label string) (Frame, error) {
 		return Frame{}, err
 	}
 	f := Frame{Step: label, Exit: code, Evidence: evidence}
-	f.Scan, err = scan(evidence, r.patterns)
+	f.Scan, err = scan(evidence, r.patterns, nil)
 	if err != nil {
 		return f, err
 	}
@@ -568,7 +568,7 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 	if err != nil {
 		return err
 	}
-	f.Scan, err = scan(evidence, p)
+	f.Scan, err = scan(evidence, p, holdLeak(record, dir))
 	if err != nil {
 		return err
 	}
@@ -620,27 +620,37 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 // rescanFrames scans again the evidence of every frame step that ran on the record's instance:
 // the record's own and those of the kept runs it continues, back to the launch. It returns the
 // cause of the first secret or unreadable entry found, and records it on that frame step: in the
-// record, or saved in the kept run's own record.
+// record, or saved in the kept run's own record. A cause a cleanup recorded on a kept run's
+// passing frame step, and a leak that an interrupted cleanup of a kept run held, count as found,
+// because the cleanup that recorded them may have redacted the secret. A cause found while a run
+// ran, on its own or a kept run's frame step, failed that step and was reported by that run.
 func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp) (string, error) {
 	first := ""
-	check := func(frames []Frame) (bool, error) {
+	check := func(frames []Frame, kept bool) (bool, error) {
 		changed := false
 		for i := range frames {
-			found, err := scan(frames[i].Evidence, patterns)
+			found, err := scan(frames[i].Evidence, patterns, holdLeak(record, dir))
 			if err != nil {
 				return false, err
 			}
-			if cause := found.Cause(); cause != "" {
+			cause := found.Cause()
+			if cause != "" {
 				changed = changed || found != frames[i].Scan
 				frames[i].Scan = found
-				if first == "" {
-					first = cause
-				}
+			} else if kept && frames[i].Exit != nil && *frames[i].Exit == 0 {
+				// A cleanup by an older verilex saved the cause on a kept run's frame step after
+				// it redacted the secret, and before it saved the record it cleaned up. A cause
+				// the kept run found while it ran gave that frame step a failing exit and was
+				// reported by that run, so it is not a late leak of this one.
+				cause = frames[i].Scan.Cause()
+			}
+			if cause != "" && first == "" {
+				first = cause
 			}
 		}
 		return changed, nil
 	}
-	if _, err := check(record.Frame); err != nil {
+	if _, err := check(record.Frame, false); err != nil {
 		return "", err
 	}
 	for previous := record.Continues; previous != ""; {
@@ -649,7 +659,10 @@ func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp) (strin
 		if err != nil {
 			return "", err
 		}
-		changed, err := check(earlier.Frame)
+		if first == "" {
+			first = earlier.Late
+		}
+		changed, err := check(earlier.Frame, true)
 		if err != nil {
 			return "", err
 		}
@@ -661,6 +674,20 @@ func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp) (strin
 		previous = earlier.Continues
 	}
 	return first, nil
+}
+
+// holdLeak saves, before cleanup redacts a leak it finds in frame evidence, the record cleanup ends
+// as inconclusive with that leak. A cleanup killed or failed after the redaction no longer finds
+// the secret when it is retried, so the leak must already be on the record.
+func holdLeak(record *Record, dir string) func(Scan) error {
+	return func(found Scan) error {
+		if record.Late != "" {
+			return nil
+		}
+		record.Late = found.Cause()
+		record.Verdict, record.Reason = ptr(verdict.Inconclusive), ptr(record.Late)
+		return Save(dir, record)
+	}
 }
 
 // environment is what a frame step or word runs with. Python keeps its bytecode in the run's own

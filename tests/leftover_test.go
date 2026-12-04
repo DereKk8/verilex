@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -385,6 +386,207 @@ func keptRun(t *testing.T, done output) string {
 	return strings.TrimSuffix(strings.TrimSpace(id), "`")
 }
 
+// lateSecretInKeptLaunch keeps a run, continues it, and lets the process launch left behind
+// write a token into the kept run's launch evidence. It returns the environment, the kept run
+// and the run that continued it.
+func lateSecretInKeptLaunch(t *testing.T, root string) (map[string]string, string, string) {
+	t.Helper()
+	env := launchLeaves(t, root)
+	admitted(t, root, "store-open", "item-stored")
+	kept := keptRun(t, verilex(t, root, env, "run", "--keep", "store-open"))
+	continued := keptRun(t, verilex(t, root, env, "run", "--continue", kept, "--keep", "store-open | item-stored apple"))
+	write(t, filepath.Join(env["LEFTOVER_OUT"], "go"), "", 0600)
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && !fileExists(filepath.Join(env["LEFTOVER_OUT"], "wrote")); time.Sleep(20 * time.Millisecond) {
+	}
+	return env, kept, continued
+}
+
+// keptLaunchLog is the kept run's launch log, which holds the late secret.
+func keptLaunchLog(t *testing.T, root, kept string) string {
+	t.Helper()
+	return filepath.Join(recordOf(t, root, kept).Frame[0].Evidence, "stdout")
+}
+
+// redactedOnly fails unless the interrupted cleanup redacted the late secret in the kept run's
+// launch log, so that a retry can no longer find it there.
+func redactedOnly(t *testing.T, root, kept string) {
+	t.Helper()
+	if launch := read(t, keptLaunchLog(t, root, kept)); strings.Contains(launch, "ghp_") || !strings.Contains(launch, "[redacted]") {
+		t.Fatalf("the interrupted cleanup did not redact the late secret: %q", launch)
+	}
+}
+
+// retriedCleanupIsInconclusive retries the cleanup of the continued run after an interrupted
+// one, and expects the leak the interrupted one found to keep the run inconclusive.
+func retriedCleanupIsInconclusive(t *testing.T, root string, env map[string]string, kept, continued string) {
+	t.Helper()
+	done := verilex(t, root, env, "cleanup", continued)
+	equal(t, done, output{2, "cleanup: done; " + continued + " is now inconclusive: secret pattern in evidence stdout\n", ""})
+	equal(t, verilex(t, root, nil, "runs").stdout, strings.Join(slices.Sorted(slices.Values([]string{
+		kept + "  green  cleanup=continued  store-open",
+		continued + "  inconclusive  cleanup=done  store-open | item-stored apple",
+	})), "\n")+"\n")
+	redactedOnly(t, root, kept)
+}
+
+// A cleanup killed after it redacted a late secret in a kept run's evidence, while it still scans
+// a long teardown log, leaves the run inconclusive once a retry finishes it. Issue #125.
+func TestRetriedCleanupAfterKillKeepsLateSecret(t *testing.T) {
+	root := product(t)
+	env, kept, continued := lateSecretInKeptLaunch(t, root)
+	appendTo(t, filepath.Join(root, ".verilex", "frame", "cleanup"), "import sys\nsys.stdout.write((\"teardown \" * 100 + \"\\n\") * 50000)\n")
+	launch := keptLaunchLog(t, root, kept)
+	cleanup := start(t, root, env, "cleanup", continued)
+	for deadline := time.Now().Add(30 * time.Second); !strings.Contains(readOptional(launch), "[redacted]"); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("cleanup never redacted the late secret")
+		}
+	}
+	if err := cleanup.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if killed := cleanup.wait(t); killed.code != -1 {
+		t.Fatalf("cleanup finished before it was killed: %+v", killed)
+	}
+	redactedOnly(t, root, kept)
+	retriedCleanupIsInconclusive(t, root, env, kept, continued)
+}
+
+// A cleanup that cannot save the kept run's record after it redacted a late secret there, as on
+// a full disk, leaves the run inconclusive once a retry finishes it. Issue #125.
+func TestRetriedCleanupAfterSaveErrorKeepsLateSecret(t *testing.T) {
+	root := product(t)
+	env, kept, continued := lateSecretInKeptLaunch(t, root)
+	blocker := filepath.Join(recordOf(t, root, kept).Dir, "run.json.tmp")
+	if err := os.Mkdir(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if failed := verilex(t, root, env, "cleanup", continued); failed.code != 2 || !strings.Contains(failed.stderr, "run.json.tmp") {
+		t.Fatalf("cleanup did not fail on the kept run's record: %+v", failed)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	redactedOnly(t, root, kept)
+	retriedCleanupIsInconclusive(t, root, env, kept, continued)
+}
+
+// A cleanup that cannot scan a later frame step of the kept run, after it redacted a late secret
+// in an earlier one, leaves the run inconclusive once the evidence is back and a retry finishes
+// it. Issue #125 (A7).
+func TestRetriedCleanupAfterScanErrorKeepsLateSecret(t *testing.T) {
+	root := product(t)
+	env, kept, continued := lateSecretInKeptLaunch(t, root)
+	frames := recordOf(t, root, kept).Frame
+	if len(frames) < 2 {
+		t.Fatalf("the kept run has no frame step after launch: %+v", frames)
+	}
+	later := frames[1].Evidence
+	if err := os.Rename(later, later+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if failed := verilex(t, root, env, "cleanup", continued); failed.code != 2 {
+		t.Fatalf("cleanup did not fail on the missing evidence: %+v", failed)
+	}
+	if err := os.Rename(later+".away", later); err != nil {
+		t.Fatal(err)
+	}
+	redactedOnly(t, root, kept)
+	retriedCleanupIsInconclusive(t, root, env, kept, continued)
+}
+
+// A cleanup that cannot save the continued run's record, here because a permission is denied,
+// stops before it redacts anything, so a retry still finds the late secret and the run ends
+// inconclusive. Issue #125.
+func TestRetriedCleanupAfterSaveErrorOnContinuedRunFindsLateSecret(t *testing.T) {
+	root := product(t)
+	env, kept, continued := lateSecretInKeptLaunch(t, root)
+	blocker := filepath.Join(recordOf(t, root, continued).Dir, "run.json.tmp")
+	write(t, blocker, "", 0o400)
+	failed := verilex(t, root, env, "cleanup", continued)
+	equal(t, failed.code, 2)
+	contains(t, failed.stderr, "run.json.tmp: permission denied")
+	contains(t, read(t, keptLaunchLog(t, root, kept)), "ghp_")
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	retriedCleanupIsInconclusive(t, root, env, kept, continued)
+}
+
+// A run that continues a kept run whose cleanup was interrupted after it held a late secret, on
+// an instance that cleanup left standing, ends inconclusive at its own cleanup: the secret the
+// interrupted cleanup redacted is still found on the record that held it. Issue #125.
+func TestCleanupOfRunContinuingAnInterruptedCleanupKeepsLateSecret(t *testing.T) {
+	root := product(t)
+	env, kept, continued := lateSecretInKeptLaunch(t, root)
+	owner := filepath.Join(storeOf(root, kept), "owner")
+	write(t, owner, "someone else\n", 0o600)
+	blocker := filepath.Join(recordOf(t, root, kept).Dir, "run.json.tmp")
+	if err := os.Mkdir(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if failed := verilex(t, root, env, "cleanup", continued); failed.code != 2 || !strings.Contains(failed.stderr, "run.json.tmp") {
+		t.Fatalf("cleanup did not fail on the kept run's record: %+v", failed)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	write(t, owner, kept+"\n", 0o600)
+	redactedOnly(t, root, kept)
+	last := keptRun(t, verilex(t, root, env, "run", "--continue", continued, "--keep", "store-open | item-stored apple | item-stored pear"))
+	done := verilex(t, root, env, "cleanup", last)
+	equal(t, done, output{2, "cleanup: done; " + last + " is now inconclusive: secret pattern in evidence stdout\n", ""})
+}
+
+// preHold is the last verilex whose cleanup recorded a late leak on the kept run's frame step
+// only after it redacted the secret, and did not yet hold the leak on the run it cleaned up.
+const preHold = "0f63a217bffe5648cf6701309c3fc32eb082395b"
+
+// olderVerilex builds the verilex of commit from this repository's history.
+func olderVerilex(t *testing.T, commit string) string {
+	t.Helper()
+	dir := t.TempDir()
+	archive := exec.Command("sh", "-c", `git -C .. archive "$1" | tar -x -C "$2"`, "sh", commit, dir)
+	if out, err := archive.CombinedOutput(); err != nil {
+		t.Fatalf("cannot extract verilex %s (a shallow clone lacks it): %v\n%s", commit, err, out)
+	}
+	build := exec.Command("go", "build", "-o", filepath.Join(dir, "verilex"), "./cmd/verilex")
+	build.Dir = dir
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("cannot build verilex %s: %v\n%s", commit, err, out)
+	}
+	return filepath.Join(dir, "verilex")
+}
+
+// A cleanup by an older verilex that recorded a late leak on the kept run's launch frame step,
+// after it redacted the secret, and then failed to save the run it cleaned up, leaves that run
+// inconclusive once this verilex retries the cleanup: the cause recorded on the frame step counts
+// as found. Issue #125 (S1).
+func TestRetriedCleanupAfterOlderCleanupKeepsRecordedLeak(t *testing.T) {
+	root := product(t)
+	older := olderVerilex(t, preHold)
+	env, kept, continued := lateSecretInKeptLaunch(t, root)
+	blocker := filepath.Join(recordOf(t, root, continued).Dir, "run.json.tmp")
+	if err := os.Mkdir(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd, stdout, stderr := command(root, env, "cleanup", continued)
+	cmd.Path, cmd.Args[0] = older, older
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if failed := (&process{cmd, stdout, stderr}).wait(t); failed.code != 2 || !strings.Contains(failed.stderr, "run.json.tmp") {
+		t.Fatalf("the older cleanup did not fail on the continued run's record: %+v", failed)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, recordOf(t, root, kept).Frame[0].Cause(), "secret pattern in evidence stdout")
+	equal(t, recordOf(t, root, continued).Late, "")
+	redactedOnly(t, root, kept)
+	retriedCleanupIsInconclusive(t, root, env, kept, continued)
+}
+
 // hiddenTrials makes the dirty-open trial's launch leave a hidden process, the way ssh-agent
 // serves an instance, while the healthy trial's store-open runs, by a handshake through files in
 // $HIDDEN_OUT rather than by timing: store-open writes word and waits until the hidden process
@@ -545,5 +747,32 @@ result("pass"`, 1), 0755)
 	}
 	if fileExists(filepath.Join(result(t, done).Record, "trials", "01-healthy-store-open-alone")) {
 		t.Error("the trial of a word that reported blocked ran again alone")
+	}
+}
+
+// A kept run whose doctor printed a secret while it ran reported that leak itself. A run that
+// continues its instance with clean evidence ends green at cleanup: the cause recorded on the
+// kept run's frame step is not a late leak of the continuing run.
+func TestCleanupOfRunContinuingAKeptRunsOwnFrameLeakStaysGreen(t *testing.T) {
+	root := product(t)
+	doctor := filepath.Join(root, ".verilex", "frame", "doctor")
+	mark := filepath.Join(t.TempDir(), "leak")
+	write(t, doctor, strings.Replace(read(t, doctor), "from pathlib import Path\n", "from pathlib import Path\nif os.path.exists("+strconv.Quote(mark)+"): print(\"token ghp_\" + \"A\" * 36)\n", 1), 0o755)
+	admitted(t, root, "store-open", "item-stored")
+	write(t, mark, "", 0o600)
+	first := verilex(t, root, nil, "run", "--keep", "store-open")
+	_, id, found := strings.Cut(first.stdout, "kept: tear down with `verilex cleanup ")
+	if first.code != 2 || !found {
+		t.Fatalf("the kept run did not report its doctor's leak: %+v", first)
+	}
+	kept := strings.TrimSuffix(strings.TrimSpace(id), "`")
+	if err := os.Remove(mark); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, recordOf(t, root, kept).Frame[1].Cause(), "secret pattern in evidence stdout")
+	continued := keptRun(t, verilex(t, root, nil, "run", "--continue", kept, "--keep", "store-open | item-stored apple"))
+	equal(t, verilex(t, root, nil, "cleanup", continued), output{0, "cleanup: done\n", ""})
+	if runs := verilex(t, root, nil, "runs").stdout; !strings.Contains(runs, continued+"  green  cleanup=done") {
+		t.Fatalf("the continuing run is not green:\n%s", runs)
 	}
 }

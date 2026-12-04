@@ -1,0 +1,93 @@
+{
+ "version": 1,
+ "summary": "verilex cleanup saves a late leak on the run record, with the run inconclusive, before it redacts the secret, so a retried cleanup cannot end the run green; a cause a cleanup recorded on a kept run passing frame step also counts as found.",
+ "files": [
+  {
+   "path": "internal/runner/evidence.go",
+   "summary": "scan gains a hold callback that runs once before the first change to the evidence.",
+   "annotations": [
+    {
+     "newRange": [
+      95,
+      110
+     ],
+     "summary": "redacting sets the leak name and calls hold once; a failed hold returns holdError and nothing is redacted.",
+     "rationale": "A redacted secret is no longer found, so the leak must be durable before the redaction. holdError wraps nothing because the walk skips fs.ErrPermission entries as unread evidence, and a failed hold must stop the scan instead. TestScanStopsWhenItsHoldFails fails when the wrapper is removed.",
+     "author": "fm/verilex-fix-125"
+    },
+    {
+     "newRange": [
+      182,
+      186
+     ],
+     "summary": "scan holds the leak before it renames entries whose names hold a secret.",
+     "rationale": "Renames happen after the walk, so they need their own hold call. Not covered by a dedicated test; the name-leak path shares the same redacting function.",
+     "author": "fm/verilex-fix-125"
+    }
+   ]
+  },
+  {
+   "path": "internal/runner/runner.go",
+   "summary": "Cleanup's rescans and its own scan pass holdLeak, which saves the record inconclusive with the leak.",
+   "annotations": [
+    {
+     "newRange": [
+      647,
+      660
+     ],
+     "summary": "holdLeak saves Late, Verdict and Reason on the record being cleaned up, once per record.",
+     "rationale": "Saving before the redaction covers a kill, a failed save and a frame scan error after it (issue 125 and its comment). The issue's proposed fix, counting a frame's stored cause, left a window between redaction and first save and would also count leaks found at run time. Regression tests in tests/leftover_test.go fail on main.",
+     "author": "fm/verilex-fix-125"
+    },
+    {
+     "newRange": [
+      630,
+      633
+     ],
+     "summary": "rescanFrames counts a kept predecessor's Late leak, so a run that continues it after an interrupted cleanup ends inconclusive.",
+     "rationale": "An interrupted cleanup leaves the predecessor's cleanup state at kept, so a later --continue can take it over. TestCleanupOfRunContinuingAnInterruptedCleanupKeepsLateSecret fails without these lines.",
+     "author": "fm/verilex-fix-125"
+    },
+    {
+     "newRange": [
+      608,
+      616
+     ],
+     "summary": "check counts a cause recorded on a kept run frame step as found only when that step exited 0, never on the record own steps.",
+     "rationale": "Because an older verilex cleanup saved the cause on the kept frame step after redacting the secret, a retry must count it (old S1). Because a cause found while the kept run ran forces that step exit to 2 in Run.frame and that run already reported it, counting it would make a clean continuing run inconclusive (zero-trust N1, a false red). Verified: TestCleanupOfRunContinuingAKeptRunsOwnFrameLeakStaysGreen fails without the exit check and passes with it; TestRetriedCleanupAfterOlderCleanupKeepsRecordedLeak still passes; verify-verilex N1 and older-cleanup scenarios held. Unverified: a legacy-saved late cause on a kept step that also failed for another reason is not counted (narrow transitional case; merge base misses it too).",
+     "author": "fm/verilex-fix-125"
+    }
+   ]
+  },
+  {
+   "path": "internal/cli/cli.go",
+   "summary": "cleanup reports the inconclusive line when an earlier interrupted cleanup held a leak.",
+   "annotations": [
+    {
+     "newRange": [
+      505,
+      507
+     ],
+     "summary": "cleanup reads record.Late before runner.Cleanup, because the held record already says inconclusive.",
+     "rationale": "Without held, the retry sees before=inconclusive and prints plain 'cleanup: done' with exit 0 although nobody was told. Side effect: a run already inconclusive at run end whose cleanup was interrupted after a hold also gets the line and exit 2 on retry.",
+     "author": "fm/verilex-fix-125"
+    }
+   ]
+  },
+  {
+   "path": "tests/leftover_test.go",
+   "summary": "Regression tests for each interrupted-cleanup trigger of issue 125, the older-cleanup state, and the N1 false red.",
+   "annotations": [
+    {
+     "newRange": [
+      748,
+      774
+     ],
+     "summary": "TestCleanupOfRunContinuingAKeptRunsOwnFrameLeakStaysGreen proves a run continuing a kept run whose doctor leaked while it ran ends green.",
+     "rationale": "Covers zero-trust N1. Verified failing on d9f2225 code (exit 2 inconclusive) and passing after the fix. Unverified: the end-of-run cleanup of run --continue without --keep is not tested here; it shares rescanFrames.",
+     "author": "fm/verilex-fix-125"
+    }
+   ]
+  }
+ ]
+}

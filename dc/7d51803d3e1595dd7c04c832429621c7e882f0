@@ -1,0 +1,11 @@
+{"version": 1, "summary": "Retried cleanup keeps a run inconclusive and attributed after an interruption, including after an older verilex's interrupted cleanup (#140, #157).", "files": [
+ {"path": "internal/runner/runner.go", "summary": "Cleanup marks its own first attempt, restores held frame leaks, and counts older-cleanup causes on failed kept frames.", "annotations": [
+  {"newRange": [523, 526], "summary": "cleanup calls startCleanup before the cleanup frame creates frame-cleanup, so a retry can tell its own attempt from an older verilex's.", "rationale": "Because an older verilex saved a late leak only on the kept frame step, a failed kept frame's cause is ambiguous. Mutation m8 (no mark) fails TestRetriedCleanupOfRunContinuingAKeptRunsOwnFrameLeakStaysGreen.", "author": "fm/verilex-fix-140"},
+  {"newRange": [630, 641], "summary": "check restores a held leak, then counts a stored kept cause on a passing frame, or on a failed frame after an older cleanup.", "rationale": "Fixes #157 false green. Mutation m9 (passing only) fails TestRetriedCleanupAfterOlderCleanupOnFailedFrame; m11 (no restore) fails the save-error and scan-error retry tests.", "author": "fm/verilex-fix-140"},
+  {"newRange": [643, 646], "summary": "check holds every counted cause on the record before scanning the next frame step.", "rationale": "Issue #140 comment 1: a later scan error otherwise left the continued run green. Mutation m10 fails TestRetriedCleanupAfterOlderCleanupKeepsRecordedLeak.", "author": "fm/verilex-fix-140"},
+  {"newRange": [686, 730], "summary": "startCleanup saves FirstCleanup only when the chain holds a failed frame with a cause, so common cleanups add no write.", "rationale": "An unreadable earlier record counts as ambiguous and saves the mark. Residual: a head cleanup, then an older interrupted cleanup, then a head retry is not detected (needs a downgrade).", "author": "fm/verilex-fix-140"}
+ ]},
+ {"path": "internal/cli/cli.go", "summary": "cleanup exits 2 whenever the record holds a late leak.", "annotations": [
+  {"newRange": [510, 512], "summary": "cleanup reports the inconclusive line when record.Late is set, also for a run already inconclusive before cleanup.", "rationale": "Issue #140 comment 2. Mutation m12 fails TestCleanupReportsNewLateLeakOnAlreadyInconclusiveRun/with_late_leak.", "author": "fm/verilex-fix-140"}
+ ]}
+]}

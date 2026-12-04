@@ -139,7 +139,7 @@ func (e Refused) Unwrap() error { return e.Err }
 // or on the kept one the plan continues, and the steps the plan skips reuse their proof.
 func (r *Run) Execute(p Plan, opts Options) (Record, error) {
 	defer r.release()
-	defer os.RemoveAll(r.record.pycache())
+	defer r.record.removePycache()
 	r.record.Rerun, r.record.Ticket, r.keep = p.Rerun, opts.Ticket, opts.Keep
 	if p.kept == nil && p.Skipped() {
 		return r.reuse(p.entries, p.stamps)
@@ -157,14 +157,24 @@ func (r *Run) Execute(p Plan, opts Options) (Record, error) {
 	if err != nil {
 		r.stop(verdict.Inconclusive, err.Error())
 	}
-	if opts.Keep {
+	// A word that replaced the run directory leaves no record to tear a kept instance down from,
+	// so verilex tears it down now and saves nothing through the link.
+	_, dirErr := realDirectory(r.record.Dir)
+	replaced := dirErr != nil
+	if opts.Keep && !replaced {
 		r.record.Cleanup = "kept"
-	} else if r.record.Instance != nil || p.kept == nil {
+	} else if r.record.Instance != nil || p.kept == nil || replaced {
 		if cleanErr := cleanup(r.project, &r.record, r.record.Dir, r.env); cleanErr != nil {
 			r.record.Verdict = ptr(verdict.Inconclusive)
 			r.record.Reason = ptr(cleanErr.Error())
 			err = cleanErr
 		}
+	}
+	if replaced {
+		if err == nil {
+			err = dirErr
+		}
+		return r.record, err
 	}
 	proven := map[string]ledger.Entry{}
 	if !r.trial {
@@ -287,7 +297,7 @@ func (r *Run) drive(p Plan) error {
 		r.stop(verdict.Inconclusive, "launch exited "+exitText(frame.Exit))
 		return nil
 	}
-	data, err := os.ReadFile(filepath.Join(frame.Evidence, "stdout"))
+	data, err := readStdout(frame.Evidence)
 	if err != nil {
 		return err
 	}
@@ -421,7 +431,7 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 	// drop a value; redactJudgment keeps every secret out of what is recorded.
 	var written, stdout []byte
 	if code != nil {
-		if written, err = os.ReadFile(filepath.Join(evidence, "stdout")); err != nil {
+		if written, err = readStdout(evidence); err != nil && !errors.Is(err, fs.ErrPermission) {
 			return WordRecord{}, err
 		}
 	}
@@ -431,7 +441,7 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 		return WordRecord{}, err
 	}
 	if code != nil {
-		if stdout, err = os.ReadFile(filepath.Join(evidence, "stdout")); err != nil {
+		if stdout, err = readStdout(evidence); err != nil && !errors.Is(err, fs.ErrPermission) {
 			return WordRecord{}, err
 		}
 	}
@@ -451,6 +461,14 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 		judged.Reason = cause
 	}
 	return WordRecord{lingered: lingering, Word: step.Word.Name, Args: step.Argv, Provides: step.Provides, Implements: step.Word.Implements, Proves: step.Word.Proves(), Entry: step.Word.Entry, Verdict: judged.Verdict, Reported: judged.Reported, Reason: judged.Reason, Observation: judged.Observation, Detail: judged.Detail, Exit: code, Seconds: math.RoundToEven(time.Since(started).Seconds()*100) / 100, Evidence: evidence}, nil
+}
+
+// readStdout refuses links from the run directory down to stdout; the scan names the refusal.
+func readStdout(evidence string) ([]byte, error) {
+	if _, err := inEvidence(evidence, "stdout"); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(filepath.Join(evidence, "stdout"))
 }
 
 func (r *Run) frame(step, label string) (Frame, error) {
@@ -519,8 +537,13 @@ func Cleanup(project dictionary.Project, record *Record, dir string) error {
 }
 
 func cleanup(project dictionary.Project, record *Record, dir string, env Env) error {
-	defer os.RemoveAll(record.pycache())
+	defer record.removePycache()
 	evidence := filepath.Join(dir, "frame-cleanup")
+	// A word may have replaced the run directory, or planted a link or other entry where the
+	// cleanup frame step writes: frame-cleanup, its records or the Python cache. The instance must
+	// still be torn down, so the step then writes its evidence and its Python bytecode to a new
+	// private folder instead, never through what the word planted.
+	_, dirErr := realDirectory(dir)
 	earlier, err := startCleanup(record, dir, evidence)
 	if err != nil {
 		return err
@@ -536,7 +559,29 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 			return err
 		}
 	}
-	code, err := execute([]string{project.Frame("cleanup")}, evidence, environment(project, record, evidence, env), frameTimeout, "", false)
+	blocked := ""
+	switch {
+	case dirErr != nil:
+	case !writable(evidence, "stdout", "stderr", "exit"):
+		blocked = "frame-cleanup"
+	case !writable(record.pycache()):
+		blocked = "pycache"
+	}
+	moved := ""
+	if dirErr != nil || blocked != "" {
+		if moved, err = os.MkdirTemp(filepath.Dir(dir), record.Run+".cleanup-*"); err != nil {
+			return err
+		}
+		evidence = filepath.Join(moved, "frame-cleanup")
+	}
+	step := record
+	if moved != "" {
+		copied := *record
+		copied.Dir = moved
+		step = &copied
+		defer os.RemoveAll(copied.pycache())
+	}
+	code, err := execute([]string{project.Frame("cleanup")}, evidence, environment(project, step, evidence, env), frameTimeout, "", false)
 	if err != nil {
 		return err
 	}
@@ -579,7 +624,7 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 	}
 	kept := true
 	for _, word := range live(record.Words) {
-		info, err := os.Stat(filepath.Join(word.Evidence, "stdout"))
+		info, err := inEvidence(word.Evidence, "stdout")
 		if err != nil || info.IsDir() {
 			kept = false
 		}
@@ -606,7 +651,31 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 		record.Reason = ptr(cause)
 	}
 	record.Finished = now()
+	if dirErr != nil {
+		reason := "run directory was replaced by a link; cleanup evidence in " + moved
+		record.Verdict, record.Reason = ptr(verdict.Inconclusive), ptr(reason)
+		return errors.New(reason)
+	}
+	if blocked != "" {
+		record.Verdict = ptr(verdict.Inconclusive)
+		record.Reason = ptr(blocked + " was replaced by a link; cleanup evidence in " + moved)
+	}
 	return Save(dir, record)
+}
+
+// writable reports whether a directory verilex writes into, and the named records in it, are
+// absent or verilex's own: a real directory holding regular files, never a link or other entry.
+func writable(dir string, names ...string) bool {
+	if _, err := realDirectory(dir); err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	for _, name := range names {
+		info, err := os.Lstat(filepath.Join(dir, name))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
 }
 
 // rescanFrames scans again the evidence of every frame step that ran on the record's instance:
@@ -764,6 +833,10 @@ func startCleanup(record *Record, dir, evidence string) (bool, error) {
 		return false, nil
 	}
 	record.Known = known
+	if _, err := realDirectory(dir); err != nil {
+		// A word replaced the run directory: no record can be saved, and none is left to retry.
+		return false, nil
+	}
 	return false, Save(dir, record)
 }
 
@@ -807,6 +880,10 @@ func holdCause(record *Record, dir, run, step string, found Scan) error {
 	if !changed {
 		return nil
 	}
+	if _, err := realDirectory(dir); err != nil {
+		// A word replaced the run directory: no record can be saved, and none is left to retry.
+		return nil
+	}
 	return Save(dir, record)
 }
 
@@ -846,6 +923,12 @@ func environment(project dictionary.Project, record *Record, evidence string, ch
 
 // pycache is where Python keeps the bytecode of a run's frame steps and words.
 func (r Record) pycache() string { return filepath.Join(r.Dir, "pycache") }
+
+func (r Record) removePycache() {
+	if _, err := realDirectory(r.Dir); err == nil {
+		os.RemoveAll(r.pycache())
+	}
+}
 
 // owner is the run that launched a record's instance; frame steps and words see it as VERILEX_RUN.
 func (r Record) owner() string {

@@ -456,6 +456,47 @@ func TestRetriedCleanupAfterKillKeepsLateSecret(t *testing.T) {
 	retriedCleanupIsInconclusive(t, root, env, kept, continued)
 }
 
+// A cleanup killed after it redacted a late secret, while its own run directory was moved away
+// by the project's cleanup frame step, leaves the run inconclusive once the directory is back and
+// a retry finishes it: the hold saves the leak through the run directory's handle, wherever the
+// directory went. Zero-trust review of #178 (S2).
+func TestRetriedCleanupAfterKillWithMovedRunDirectoryKeepsLateSecret(t *testing.T) {
+	root := product(t)
+	env, kept, continued := lateSecretInKeptLaunch(t, root)
+	marker := filepath.Join(root, "move-run")
+	appendTo(t, filepath.Join(root, ".verilex", "frame", "cleanup"), `import os
+if os.path.exists(os.path.join(os.environ["VERILEX_PROJECT_ROOT"], "move-run")):
+    run = os.path.dirname(os.environ["VERILEX_EVIDENCE"])
+    os.rename(run, run + ".away")
+`)
+	write(t, marker, "", 0600)
+	// A long clean log in the kept run's doctor evidence keeps the rescan busy after it redacted
+	// the launch log and before it saves the kept run's record, so the kill lands in between.
+	write(t, filepath.Join(recordOf(t, root, kept).Frame[1].Evidence, "long.log"), strings.Repeat("clean line "+strings.Repeat("x", 89)+"\n", 600000), 0600)
+	dir := recordOf(t, root, continued).Dir
+	launch := keptLaunchLog(t, root, kept)
+	cleanup := start(t, root, env, "cleanup", continued)
+	for deadline := time.Now().Add(30 * time.Second); !strings.Contains(readOptional(launch), "[redacted]"); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("cleanup never redacted the late secret")
+		}
+	}
+	if err := cleanup.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if killed := cleanup.wait(t); killed.code != -1 {
+		t.Fatalf("cleanup finished before it was killed: %+v", killed)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir+".away", dir); err != nil {
+		t.Fatal(err)
+	}
+	redactedOnly(t, root, kept)
+	retriedCleanupIsInconclusive(t, root, env, kept, continued)
+}
+
 // A cleanup that cannot save the kept run's record after it redacted a late secret there, as on
 // a full disk, leaves the run inconclusive once a retry finishes it. Issue #125.
 func TestRetriedCleanupAfterSaveErrorKeepsLateSecret(t *testing.T) {

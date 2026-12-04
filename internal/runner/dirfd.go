@@ -370,6 +370,12 @@ func (d *dirFD) ownEntry(name string, records ...string) bool {
 	return true
 }
 
+// holds reports whether name inside d is still the directory sub has open.
+func (d *dirFD) holds(name string, sub *dirFD) bool {
+	st, err := d.lstat(name)
+	return err == nil && uint32(st.Mode)&unix.S_IFMT == unix.S_IFDIR && uint64(st.Dev) == sub.id.dev && uint64(st.Ino) == sub.id.ino
+}
+
 func (d *dirFD) hasRegularFile(name string) bool {
 	st, err := d.lstat(name)
 	return err == nil && uint32(st.Mode)&unix.S_IFMT == unix.S_IFREG

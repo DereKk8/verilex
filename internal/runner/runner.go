@@ -906,7 +906,9 @@ func rescanFramesIn(record *Record, runDir *dirFD, stepIDs map[string]dirID, pat
 						idOK = false
 					}
 				}
-				if err == nil && (!idOK || sub.verify() != nil) && found.Unread == "" {
+				// The frame's folder must still be the one scanned, at its name inside the run
+				// directory's handle, wherever that directory itself was moved.
+				if err == nil && (!idOK || !d.holds(evName, sub)) && found.Unread == "" {
 					found.Unread = evName
 				}
 				sub.close()
@@ -1020,11 +1022,12 @@ func startCleanupIn(record *Record, runDir *dirFD, replaced bool) (bool, error) 
 		return false, nil
 	}
 	record.Known = known
-	if replaced {
-		// A word replaced the run directory: no record is left at its path to retry from.
-		return false, nil
+	// The handle names the run directory wherever a word moved it, so the record goes there. A
+	// removed directory cannot take it, and the instance must still be torn down.
+	if err := saveIn(runDir, record); err != nil && !replaced {
+		return false, err
 	}
-	return false, saveIn(runDir, record)
+	return false, nil
 }
 
 // present reports whether name exists inside dir (or cannot be confirmed absent).
@@ -1064,10 +1067,12 @@ func holdCause(record *Record, runDir *dirFD, run, step string, found Scan) erro
 			changed = true
 		}
 	}
-	if !changed || runDir.verify() != nil {
-		// A word replaced or removed the run directory: no record is left at its path to retry from.
+	if !changed {
 		return nil
 	}
+	// The handle names the run directory even when its path was moved or replaced, so the leak is
+	// saved where a retry finds it once the directory is back. A save that fails stops the scan
+	// before it redacts anything.
 	return saveIn(runDir, record)
 }
 
@@ -1077,9 +1082,6 @@ func holdLate(record *Record, runDir *dirFD, cause string) error {
 	}
 	record.Late = cause
 	record.Verdict, record.Reason = ptr(verdict.Inconclusive), ptr(record.Late)
-	if runDir.verify() != nil {
-		return nil
-	}
 	return saveIn(runDir, record)
 }
 

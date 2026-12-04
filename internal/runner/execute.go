@@ -158,7 +158,20 @@ func tryLock(path string, mode int) (func(), error) {
 		}
 		return nil, err
 	}
-	return func() { f.Close() }, nil
+	return func() {
+		// A word may have replaced the lock file while the lock was held. Put a regular file back
+		// in the run's own directory, so no later command is refused on what the word planted.
+		if _, err := realDirectory(filepath.Dir(path)); err == nil {
+			if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+				if os.RemoveAll(path) == nil {
+					if g, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR|syscall.O_NOFOLLOW, 0600); err == nil {
+						g.Close()
+					}
+				}
+			}
+		}
+		f.Close()
+	}, nil
 }
 
 // locked reports whether a process holds the lock at path exclusively. A missing lock file

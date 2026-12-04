@@ -225,7 +225,14 @@ func Save(dir string, record *Record) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(dir, "run.json"))
+	// A word may have planted a directory at the record, which a rename cannot replace.
+	path := filepath.Join(dir, "run.json")
+	if info, err := os.Lstat(path); err == nil && info.IsDir() {
+		if err = os.RemoveAll(path); err != nil {
+			return err
+		}
+	}
+	return os.Rename(tmp, path)
 }
 
 func ReadRecord(path string) (Record, error) {

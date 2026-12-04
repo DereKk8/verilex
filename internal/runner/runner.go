@@ -538,10 +538,22 @@ func Cleanup(project dictionary.Project, record *Record, dir string) error {
 func cleanup(project dictionary.Project, record *Record, dir string, env Env) error {
 	defer record.removePycache()
 	evidence := filepath.Join(dir, "frame-cleanup")
-	// A word may have replaced the run directory with a link. The instance must still be torn
-	// down, so the cleanup frame step writes its evidence to a new private folder instead.
+	// A word may have replaced the run directory, or planted a link or other entry where the
+	// cleanup frame step writes: frame-cleanup, its records or the Python cache. The instance must
+	// still be torn down, so the step then writes its evidence and its Python bytecode to a new
+	// private folder instead, never through what the word planted.
+	_, dirErr := realDirectory(dir)
+	blocked := ""
+	switch {
+	case dirErr != nil:
+	case !writable(evidence, "stdout", "stderr", "exit"):
+		blocked = "frame-cleanup"
+	case !writable(record.pycache()):
+		blocked = "pycache"
+	}
 	moved := ""
-	if _, err := realDirectory(dir); err != nil {
+	if dirErr != nil || blocked != "" {
+		var err error
 		if moved, err = os.MkdirTemp(filepath.Dir(dir), record.Run+".cleanup-*"); err != nil {
 			return err
 		}
@@ -549,7 +561,6 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 	}
 	step := record
 	if moved != "" {
-		// Python's bytecode goes to the new folder too, never through the link.
 		copied := *record
 		copied.Dir = moved
 		step = &copied
@@ -617,12 +628,31 @@ func cleanup(project dictionary.Project, record *Record, dir string, env Env) er
 		record.Reason = ptr(cause)
 	}
 	record.Finished = now()
-	if moved != "" {
+	if dirErr != nil {
 		reason := "run directory was replaced by a link; cleanup evidence in " + moved
 		record.Verdict, record.Reason = ptr(verdict.Inconclusive), ptr(reason)
 		return errors.New(reason)
 	}
+	if blocked != "" {
+		record.Verdict = ptr(verdict.Inconclusive)
+		record.Reason = ptr(blocked + " was replaced by a link; cleanup evidence in " + moved)
+	}
 	return Save(dir, record)
+}
+
+// writable reports whether a directory verilex writes into, and the named records in it, are
+// absent or verilex's own: a real directory holding regular files, never a link or other entry.
+func writable(dir string, names ...string) bool {
+	if _, err := realDirectory(dir); err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	for _, name := range names {
+		info, err := os.Lstat(filepath.Join(dir, name))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
 }
 
 // rescanFrames scans again the evidence of every frame step that ran on the record's instance:

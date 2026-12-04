@@ -1433,3 +1433,60 @@ func TestRetriedCleanupKeepsHeldLeakNewerThanStoredCause(t *testing.T) {
 	equal(t, verilex(t, root, env, "cleanup", continued), output{2, "cleanup: done; " + continued + " is now inconclusive: secret pattern in evidence second.log\n", ""})
 	equal(t, recordOf(t, root, kept).Frame[0].Cause(), "secret pattern in evidence second.log")
 }
+
+// An older verilex's cleanup redacted a late secret in the passing kept launch frame and failed
+// before it saved any record. Its marker is the only trace, so the retry ends inconclusive.
+func TestRetriedCleanupAfterOlderCleanupRedactedAPassingFrameLeak(t *testing.T) {
+	root := product(t)
+	env, kept, continued := lateSecretInKeptLaunch(t, root)
+	log := keptLaunchLog(t, root, kept)
+	contains(t, read(t, log), "ghp_")
+	cleanup := filepath.Join(recordOf(t, root, continued).Dir, "frame-cleanup")
+	if err := os.MkdirAll(cleanup, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(cleanup, "stdout"), "teardown\n", 0o600)
+	write(t, log, regexp.MustCompile(`ghp_[A-Z]{36}`).ReplaceAllString(read(t, log), "[redacted]"), 0o600)
+	equal(t, recordOf(t, root, kept).Frame[0].Cause(), "")
+	done := verilex(t, root, env, "cleanup", continued)
+	equal(t, done, output{2, "cleanup: done; " + continued + " is now inconclusive: secret pattern in evidence stdout\n", ""})
+	contains(t, verilex(t, root, nil, "runs").stdout, continued+"  inconclusive  cleanup=done")
+}
+
+// A cleanup of a kept run fails after its teardown printed a secret and before it scanned that
+// teardown's evidence, and the run is then continued instead of cleaned up again. The continuing
+// run's cleanup scans the kept run's teardown evidence, so it ends inconclusive and redacts it.
+func TestCleanupOfRunContinuingAFailedCleanupScansItsTeardown(t *testing.T) {
+	root := product(t)
+	mark := filepath.Join(t.TempDir(), "leak-once")
+	appendTo(t, filepath.Join(root, ".verilex", "frame", "cleanup"), "if os.path.exists("+strconv.Quote(mark)+"):\n"+
+		"    os.remove("+strconv.Quote(mark)+")\n"+
+		"    print('fixture ghp_' + 'A' * 36)\n")
+	admitted(t, root, "store-open", "item-stored")
+	kept := keptRun(t, verilex(t, root, nil, "run", "--keep", "store-open"))
+	write(t, mark, "", 0o600)
+	failCleanupOnMissingLaunch(t, root, kept, kept)
+	teardown := filepath.Join(recordOf(t, root, kept).Dir, "frame-cleanup", "stdout")
+	contains(t, read(t, teardown), "ghp_")
+	continued := verilex(t, root, nil, "run", "--continue", kept, "store-open | item-stored apple")
+	equal(t, continued.code, 2)
+	contains(t, continued.stdout, "secret pattern in evidence stdout")
+	if strings.Contains(read(t, teardown), "ghp_") {
+		t.Fatalf("the kept run's teardown evidence still holds the secret: %q", read(t, teardown))
+	}
+}
+
+// The marker an older verilex's cleanup left is found even when it straddles two of the bounded
+// reads that look for it. Issue #193 (A7).
+func TestRetriedCleanupFindsMarkerAcrossReadChunks(t *testing.T) {
+	root := product(t)
+	admitted(t, root, "store-open")
+	kept := keptRun(t, verilex(t, root, nil, "run", "--keep", "store-open"))
+	cleanup := filepath.Join(recordOf(t, root, kept).Dir, "frame-cleanup")
+	if err := os.MkdirAll(cleanup, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(cleanup, "teardown.log"), strings.Repeat("x", 64<<10-4)+"[redacted]\n", 0o600)
+	done := verilex(t, root, nil, "cleanup", kept)
+	equal(t, done, output{2, "cleanup: done; " + kept + " is now inconclusive: secret pattern in evidence teardown.log\n", ""})
+}

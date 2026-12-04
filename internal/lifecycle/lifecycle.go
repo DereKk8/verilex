@@ -138,7 +138,7 @@ func Curated(g grouping.Grouping, w dictionary.Word) bool {
 	if !ok || d.Pin() != w.Proves() || d.ClaimSources != w.Claim.SourcesDigest() {
 		return false
 	}
-	match, err := wordMatches(w, d.Digest)
+	match, err := WordMatches(w, d.Digest)
 	return err == nil && match
 }
 
@@ -260,18 +260,11 @@ func (s *Status) bindingDrift(p dictionary.Project, recorded map[string]string, 
 		return nil
 	}
 	for _, part := range parts {
-		digest, err := part.Digest()
+		match, err := part.Matches(recorded[part.Name])
 		if err != nil {
 			return fmt.Errorf("%s: %w", part.Label, err)
 		}
-		if digest == recorded[part.Name] {
-			continue
-		}
-		legacy, err := part.LegacyDigest()
-		if err != nil {
-			return fmt.Errorf("%s: %w", part.Label, err)
-		}
-		if legacy == recorded[part.Name] {
+		if match {
 			continue
 		}
 		paths := make([]string, len(part.Names))
@@ -352,14 +345,15 @@ func WordDigest(w dictionary.Word) (string, error) {
 	return wordDigest(w, fingerprint.RecordedPerm)
 }
 
-// wordMatches accepts the current digest or an exact full-mode digest from before
-// Git-mode normalization. It never accepts the older contents-only format.
-func wordMatches(w dictionary.Word, stored string) (bool, error) {
+// WordMatches reports whether w's files are the ones a record stored: the current digest or an
+// exact full-mode digest from before Git-mode normalization. It never accepts the older
+// contents-only format.
+func WordMatches(w dictionary.Word, stored string) (bool, error) {
 	digest, err := WordDigest(w)
 	if err != nil || digest == stored {
 		return digest == stored, err
 	}
-	legacy, err := wordDigest(w, func(info fs.FileInfo) fs.FileMode { return info.Mode().Perm() })
+	legacy, err := wordDigest(w, fingerprint.LegacyPerm)
 	return legacy == stored, err
 }
 
@@ -386,7 +380,7 @@ func wordDigest(w dictionary.Word, perms func(fs.FileInfo) fs.FileMode) (string,
 // earlier verilex stored without permissions adds older instead: the files may be unchanged, but
 // the record cannot show that their permissions are the ones judged.
 func (s *Status) filesDrift(w dictionary.Word, stored, changed, older string) error {
-	match, err := wordMatches(w, stored)
+	match, err := WordMatches(w, stored)
 	if err != nil || match {
 		return err
 	}

@@ -300,3 +300,23 @@ func hexOnly(s string) bool {
 	}
 	return true
 }
+
+// relativeUnmapped names the relative paths of a diff that hit nothing, and the root they were
+// read from, so a path given from another base, such as a repository root above the project,
+// shows why it hit nothing. It is empty when no such path is unmapped.
+func relativeUnmapped(root string, unmapped []string) string {
+	var paths []string
+	for _, item := range unmapped {
+		if kind, value := classifyChange(item); kind == "path" && !filepath.IsAbs(value) {
+			paths = append(paths, item)
+		}
+	}
+	if len(paths) == 0 {
+		return ""
+	}
+	verb := "maps"
+	if len(paths) > 1 {
+		verb = "map"
+	}
+	return " (" + strings.Join(paths, ", ") + " " + verb + " to nothing; relative --changed paths are read from the project root " + root + ")"
+}

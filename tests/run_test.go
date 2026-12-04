@@ -539,6 +539,45 @@ echo '{"verdict": "pass", "observation": "fine"}'
 	equal(t, read(t, filepath.Join(evidence, "stdout")), `{"verdict": "pass", "observation": "fine"}`+"\n")
 }
 
+// Evidence larger than a scan window still has every built-in secret redacted, one that spans
+// two windows included, and the rest of the file kept (issue #177).
+func TestLargeEvidenceIsScannedInWindows(t *testing.T) {
+	root := product(t)
+	addWord(t, root, "store-glanced", `tok="ghp_$(printf 'A%.0s' $(seq 36))"
+{ head -c 1048570 /dev/zero | tr '\0' 'x'; printf ' %s\n' "$tok"; } > "$VERILEX_EVIDENCE/window.log"
+{ yes 'log line NEVER-1' | head -c 17000000; printf '%s\n' "$tok"; } > "$VERILEX_EVIDENCE/big.log"
+echo '{"verdict": "pass", "observation": "fine"}'
+`)
+	done := verilex(t, root, nil, "run", "store-open | store-glanced")
+	equal(t, done.code, 2)
+	record := lastRun(t, root)
+	equal(t, record.Words[1].Reason, any("secret pattern in evidence big.log"))
+	evidence := record.Words[1].Evidence
+	equal(t, read(t, filepath.Join(evidence, "window.log")), strings.Repeat("x", 1048570)+" [redacted]\n")
+	big := read(t, filepath.Join(evidence, "big.log"))
+	equal(t, strings.HasSuffix(big, "NEVER-1\n[redacted]\n") && len(big) == 17000000+len("[redacted]\n"), true)
+}
+
+// A file over the 16 MiB cap is not scanned for the project's patterns, so the word is
+// inconclusive with the file, the pattern and the cap named, and a reported value over the cap
+// is not recorded (issue #177).
+func TestEvidenceOverTheCapIsNotScannedForProjectPatterns(t *testing.T) {
+	root := product(t)
+	write(t, filepath.Join(root, ".verilex", "config.yaml"), "project: tally\nsecret_patterns: ['NEVER-[0-9]+']\n", 0644)
+	addWord(t, root, "store-glanced", `yes 'log line' | head -c 17000000 > "$VERILEX_EVIDENCE/big.log"
+printf '{"verdict": "pass", "observation": "'
+yes 'NEVER-1' | head -c 17000000 | tr '\n' ' '
+printf '"}\n'
+`)
+	done := verilex(t, root, nil, "run", "store-open | store-glanced")
+	equal(t, done.code, 2)
+	reason := `cannot scan evidence big.log for project secret pattern "NEVER-[0-9]+": over the 16 MiB cap`
+	word := lastRun(t, root).Words[1]
+	equal(t, word.Reason, any(reason))
+	equal(t, word.Observation, any("[redacted]"))
+	contains(t, done.stdout, "  inconclusive  store-glanced: "+reason+"\n")
+}
+
 // A word may leave a read-only directory in its evidence: verilex still redacts the secret
 // there, names the leak, and gives the directory its mode back.
 func TestEvidenceRedactionInReadOnlyDirectory(t *testing.T) {

@@ -866,7 +866,7 @@ func TestAdmitStoresTheDigestTheCuratorJudged(t *testing.T) {
 	done := make(chan error)
 	go func() {
 		save := func(text string) error {
-			if err := os.WriteFile(input+".new", []byte(text), 0o644); err != nil {
+			if err := writeNoFork(input+".new", []byte(text), 0o644); err != nil {
 				return err
 			}
 			return os.Rename(input+".new", input)

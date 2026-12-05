@@ -24,7 +24,6 @@ import (
 	"github.com/DereKk8/verilex/internal/ledger"
 	"github.com/DereKk8/verilex/internal/stamp"
 	"github.com/DereKk8/verilex/internal/verdict"
-	"github.com/dlclark/regexp2"
 )
 
 const frameTimeout = 1800
@@ -32,7 +31,7 @@ const frameTimeout = 1800
 type Run struct {
 	project  dictionary.Project
 	steps    []dictionary.Step
-	patterns []*regexp2.Regexp
+	patterns secrets
 	record   Record
 	// keep is set when the instance outlives the run, which is when its history is recorded.
 	keep bool
@@ -701,7 +700,7 @@ func writable(dir string, names ...string) bool {
 // failed frame step it may be one the kept run found while it ran and reported, so it counts only
 // when a cleanup ran on a run after that kept run without knowing it, or the frame step's evidence
 // changed since (see startCleanup).
-func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp, earlier bool) (string, error) {
+func rescanFrames(record *Record, dir string, patterns secrets, earlier bool) (string, error) {
 	type frameKey struct{ run, step string }
 	held := map[frameKey]HeldLeak{}
 	addHeld := func(items []HeldLeak) {

@@ -367,6 +367,10 @@ func TestUnmappedDiffIsInconclusive(t *testing.T) {
 		"plan: inconclusive: no claim covers this change (\"\" maps to nothing; relative --changed paths are read from the project root "+project+"); fall back to the product verify skill\n")
 	equal(t, verilex(t, root, nil, "plan", "--changed", "a\ngreen: 3 green", "--changed", "b", "--changed", "c", "--changed", "d", "--changed", "e").stdout,
 		"plan: inconclusive: no claim covers this change (\"a\\ngreen: 3 green\", b, c and 2 more map to nothing; relative --changed paths are read from the project root "+project+"); fall back to the product verify skill\n")
+	// A Unicode line or paragraph separator splits lines for some readers, so it is quoted too.
+	// Issue #192 (S5).
+	equal(t, verilex(t, root, nil, "plan", "--changed", "a\u2028green: 3 green", "--changed", "b\u2029").stdout,
+		"plan: inconclusive: no claim covers this change (\"a\\u2028green: 3 green\", \"b\\u2029\" map to nothing; relative --changed paths are read from the project root "+project+"); fall back to the product verify skill\n")
 	// The project root is a path too: one that holds a newline prints quoted.
 	odd := filepath.Join(filepath.Dir(project), "tally\ngreen: 3 green")
 	if err := os.Rename(project, odd); err != nil {

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
 	"github.com/DereKk8/verilex/internal/featuremap"
@@ -329,10 +330,10 @@ func relativeUnmapped(root string, unmapped []string) string {
 	return " (" + named + " " + verb + " to nothing; relative --changed paths are read from the project root " + shown(root) + ")"
 }
 
-// shown quotes a path that is empty or holds a control character, so no path prints a line of
-// its own.
+// shown quotes a path that is empty, is not UTF-8, or holds a character that is not printable,
+// such as a control character or a Unicode line separator, so no path prints a line of its own.
 func shown(path string) string {
-	if path == "" || strings.ContainsFunc(path, unicode.IsControl) {
+	if path == "" || !utf8.ValidString(path) || strings.ContainsFunc(path, func(r rune) bool { return !unicode.IsPrint(r) }) {
 		return strconv.Quote(path)
 	}
 	return path

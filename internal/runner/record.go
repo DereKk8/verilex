@@ -33,6 +33,9 @@ type HeldLeak struct {
 	// started; a cleanup that changed it since, such as an older verilex's redaction, makes the
 	// cause count as late.
 	Digest string `json:"digest,omitempty"`
+	// Over is, on a Held entry, the cause the frame step's record held when cleanup held this
+	// leak. A record that still holds it was not saved since, so the held leak is the newer one.
+	Over *Scan `json:"over,omitempty"`
 }
 
 // ClaimRunFormat is the claim-run JSON contract. A different value is a breaking change.

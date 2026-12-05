@@ -42,7 +42,7 @@ func TestNohupRunSurvivesHangup(t *testing.T) {
 	}
 	cmd.Process.Signal(syscall.SIGHUP)
 	time.Sleep(100 * time.Millisecond)
-	if err = os.WriteFile(filepath.Join(filepath.Dir(hold[0]), "release"), nil, 0o600); err != nil {
+	if err = writeNoFork(filepath.Join(filepath.Dir(hold[0]), "release"), nil, 0o600); err != nil {
 		<-exited
 		t.Fatalf("the hangup ended the run: exit %d\nstderr: %s", cmd.ProcessState.ExitCode(), stderr.String())
 	}

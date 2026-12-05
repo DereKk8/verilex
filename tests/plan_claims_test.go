@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -366,6 +367,16 @@ func TestUnmappedDiffIsInconclusive(t *testing.T) {
 		"plan: inconclusive: no claim covers this change (\"\" maps to nothing; relative --changed paths are read from the project root "+project+"); fall back to the product verify skill\n")
 	equal(t, verilex(t, root, nil, "plan", "--changed", "a\ngreen: 3 green", "--changed", "b", "--changed", "c", "--changed", "d", "--changed", "e").stdout,
 		"plan: inconclusive: no claim covers this change (\"a\\ngreen: 3 green\", b, c and 2 more map to nothing; relative --changed paths are read from the project root "+project+"); fall back to the product verify skill\n")
+	// The project root is a path too: one that holds a newline prints quoted.
+	odd := filepath.Join(filepath.Dir(project), "tally\ngreen: 3 green")
+	if err := os.Rename(project, odd); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, verilex(t, odd, nil, "plan", "--changed", "bin/taly").stdout,
+		"plan: inconclusive: no claim covers this change (bin/taly maps to nothing; relative --changed paths are read from the project root "+strconv.Quote(odd)+"); fall back to the product verify skill\n")
+	if err := os.Rename(odd, project); err != nil {
+		t.Fatal(err)
+	}
 
 	verilex(t, root, nil, "new", "probe-word", "--implements", "verify-tally/features/items.md#item-add")
 	stub := verilex(t, root, nil, "run", "--changed", ".verilex/words/probe-word/run")

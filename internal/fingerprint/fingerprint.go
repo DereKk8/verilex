@@ -220,7 +220,7 @@ func file(path string, info fs.FileInfo, perm func(fs.FileInfo) fs.FileMode, run
 		// A set-user-ID or set-group-ID file runs as its owner or group, so a green recorded
 		// before a chown or chgrp is not evidence for the identity it runs as now.
 		if st, ok := info.Sys().(*syscall.Stat_t); ok && info.Mode()&(fs.ModeSetuid|fs.ModeSetgid) != 0 {
-			fmt.Fprintf(sum, "runs as %d:%d\n", st.Uid, st.Gid)
+			fmt.Fprintf(sum, "runs as %s\n", runsAs(path, info.Mode(), st.Uid, st.Gid))
 		}
 	}
 	if _, err = io.Copy(sum, f); err != nil {
@@ -273,4 +273,13 @@ func special(info fs.FileInfo) fs.FileMode {
 func Of(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
+}
+
+// runsAs records the facts that decide which user and group a set-ID file runs as when this
+// process execs it: its owner and group, whether group execute is set (Linux applies
+// set-group-ID only with it, macOS without it), and whether exec applies the bits here. It
+// records the facts, never the identity they imply, so two states share a stamp only when every
+// fact matches, and a check that fails can never pass for one that succeeded.
+func runsAs(path string, mode fs.FileMode, uid, gid uint32) string {
+	return fmt.Sprintf("%d:%d, group execute %t, set-ID %s", uid, gid, mode.Perm()&0o010 != 0, dictionary.SetIDExec(path))
 }

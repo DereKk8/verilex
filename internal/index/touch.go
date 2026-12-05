@@ -312,10 +312,7 @@ func relativeUnmapped(root string, unmapped []string) string {
 	var paths []string
 	for _, item := range unmapped {
 		if kind, value := classifyChange(item); kind == "path" && !filepath.IsAbs(value) {
-			if item == "" || strings.ContainsFunc(item, unicode.IsControl) {
-				item = strconv.Quote(item)
-			}
-			paths = append(paths, item)
+			paths = append(paths, shown(item))
 		}
 	}
 	if len(paths) == 0 {
@@ -325,9 +322,18 @@ func relativeUnmapped(root string, unmapped []string) string {
 	if len(paths) > 1 {
 		verb = "map"
 	}
-	named := strings.Join(paths, ", ")
+	named := strings.Join(paths[:min(len(paths), 3)], ", ")
 	if len(paths) > 3 {
-		named = fmt.Sprintf("%s and %d more", strings.Join(paths[:3], ", "), len(paths)-3)
+		named = fmt.Sprintf("%s and %d more", named, len(paths)-3)
 	}
-	return " (" + named + " " + verb + " to nothing; relative --changed paths are read from the project root " + root + ")"
+	return " (" + named + " " + verb + " to nothing; relative --changed paths are read from the project root " + shown(root) + ")"
+}
+
+// shown quotes a path that is empty or holds a control character, so no path prints a line of
+// its own.
+func shown(path string) string {
+	if path == "" || strings.ContainsFunc(path, unicode.IsControl) {
+		return strconv.Quote(path)
+	}
+	return path
 }

@@ -11,8 +11,8 @@ import (
 )
 
 // Scripts written through writeNoFork never fail to start with "text file busy", even while other
-// goroutines fork and exec at the same pace. Without the lock this load gives over a hundred
-// ETXTBSY failures per run (https://go.dev/issue/22315).
+// goroutines fork and exec at the same pace. Without the lock this load fails with ETXTBSY on every
+// run on two or more CPUs (https://go.dev/issue/22315).
 func TestWriteNoForkScriptsStartWhileOthersFork(t *testing.T) {
 	dir := t.TempDir()
 	var wg sync.WaitGroup

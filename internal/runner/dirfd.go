@@ -398,16 +398,8 @@ func (d *dirFD) chmodNoFollow(name string, mode uint32) error {
 	})
 	if err == unix.EOPNOTSUPP || err == unix.ENOTSUP {
 		// Linux fchmodat2 returns EOPNOTSUPP for a symlink, or when the kernel lacks fchmodat2.
-		var st unix.Stat_t
-		if statErr := fstatatRaw(d.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW); statErr != nil {
-			return &fs.PathError{Op: "chmod", Path: full, Err: statErr}
-		}
-		if uint32(st.Mode)&unix.S_IFMT == unix.S_IFLNK {
-			return &fs.PathError{Op: "chmod", Path: full, Err: errLink}
-		}
-		err = ignoringEINTR(func() error {
-			return unix.Fchmodat(d.fd, name, mode, 0)
-		})
+		// A plain fchmodat follows links, so the fallback changes only the inode it opened.
+		return d.chmodFallback(name, mode)
 	}
 	if err != nil {
 		return &fs.PathError{Op: "chmod", Path: full, Err: err}

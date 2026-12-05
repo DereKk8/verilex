@@ -1150,11 +1150,11 @@ func failingSave(t *testing.T, env map[string]string, dir string) map[string]str
 
 // keptWithOwnDoctorLeak keeps a run whose own doctor printed a secret, so its doctor frame step
 // failed with that leak, and continues it with clean evidence.
-func keptWithOwnDoctorLeak(t *testing.T, root string) (string, string) {
+func keptWithOwnDoctorLeak(t *testing.T, root, stream string) (string, string) {
 	t.Helper()
 	doctor := filepath.Join(root, ".verilex", "frame", "doctor")
 	mark := filepath.Join(t.TempDir(), "leak")
-	write(t, doctor, strings.Replace(read(t, doctor), "from pathlib import Path\n", "from pathlib import Path\nif os.path.exists("+strconv.Quote(mark)+"): print(\"token ghp_\" + \"A\" * 36)\n", 1), 0o755)
+	write(t, doctor, strings.Replace(read(t, doctor), "from pathlib import Path\n", "from pathlib import Path\nif os.path.exists("+strconv.Quote(mark)+"): print(\"token ghp_\" + \"A\" * 36, file=sys."+stream+")\n", 1), 0o755)
 	admitted(t, root, "store-open", "item-stored")
 	write(t, mark, "", 0o600)
 	first := verilex(t, root, nil, "run", "--keep", "store-open")
@@ -1192,7 +1192,8 @@ func TestRetriedCleanupAfterOlderCleanupInTheSameEntry(t *testing.T) {
 	for _, stream := range []string{"stdout", "stderr"} {
 		t.Run(stream, func(t *testing.T) {
 			root := product(t)
-			kept, continued := keptWithOwnDoctorLeak(t, root)
+			kept, continued := keptWithOwnDoctorLeak(t, root, stream)
+			equal(t, recordOf(t, root, kept).Frame[1].Cause(), "secret pattern in evidence "+stream)
 			failCleanupOnMissingLaunch(t, root, kept, continued)
 			log := filepath.Join(recordOf(t, root, kept).Frame[1].Evidence, stream)
 			appendTo(t, log, "late ghp_"+strings.Repeat("B", 36)+"\n")
@@ -1302,7 +1303,7 @@ func TestRetriedCleanupKeepsNewerFrameLeak(t *testing.T) {
 // Issue #168 (S6).
 func TestCleanupThatCannotReadKeptRecordFailsBeforeTeardown(t *testing.T) {
 	root := product(t)
-	kept, continued := keptWithOwnDoctorLeak(t, root)
+	kept, continued := keptWithOwnDoctorLeak(t, root, "stdout")
 	path := filepath.Join(recordOf(t, root, kept).Dir, "run.json")
 	if err := os.Rename(path, path+".away"); err != nil {
 		t.Fatal(err)
@@ -1318,4 +1319,115 @@ func TestCleanupThatCannotReadKeptRecordFailsBeforeTeardown(t *testing.T) {
 	}
 	equal(t, verilex(t, root, nil, "cleanup", continued), output{0, "cleanup: done\n", ""})
 	contains(t, verilex(t, root, nil, "runs").stdout, continued+"  green  cleanup=done")
+}
+
+// A leftover rewrites the kept doctor's leaked log with a fresh secret after this verilex's
+// cleanup failed, and an older verilex's cleanup redacts it back to the same bytes and fails.
+// The log's content matches what the first cleanup knew, but it was rewritten, so the retry
+// ends inconclusive. Issue #176 (S1, A1).
+func TestRetriedCleanupAfterOlderRedactionRestoredTheBytes(t *testing.T) {
+	root := product(t)
+	kept, continued := keptWithOwnDoctorLeak(t, root, "stdout")
+	failCleanupOnMissingLaunch(t, root, kept, continued)
+	log := filepath.Join(recordOf(t, root, kept).Frame[1].Evidence, "stdout")
+	before := read(t, log)
+	contains(t, before, "[redacted]")
+	info, err := os.Stat(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// File times can be coarse: let the clock move past the log's time before the rewrites.
+	for time.Since(info.ModTime()) < 20*time.Millisecond {
+		time.Sleep(5 * time.Millisecond)
+	}
+	write(t, log, strings.Replace(before, "[redacted]", "ghp_"+strings.Repeat("B", 36), 1), 0o600)
+	leaveOlderCleanup(t, root, kept, continued, log)
+	equal(t, read(t, log), before)
+	done := verilex(t, root, nil, "cleanup", continued)
+	equal(t, done, output{2, "cleanup: done; " + continued + " is now inconclusive: secret pattern in evidence stdout\n", ""})
+	contains(t, verilex(t, root, nil, "runs").stdout, continued+"  inconclusive  cleanup=done")
+}
+
+// An older verilex's cleanup redacted a secret its own teardown printed and failed to save the
+// run. Its marker is the only trace, so the retry ends inconclusive and records no pass a plan
+// could skip on. Issue #176 (S2, A2).
+func TestRetriedCleanupAfterOlderCleanupRedactedItsTeardownLeak(t *testing.T) {
+	root := product(t)
+	admitted(t, root, "store-open")
+	kept := keptRun(t, verilex(t, root, nil, "run", "--keep", "store-open"))
+	cleanup := filepath.Join(recordOf(t, root, kept).Dir, "frame-cleanup")
+	if err := os.MkdirAll(cleanup, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(cleanup, "stdout"), "teardown [redacted]\n", 0o600)
+	done := verilex(t, root, nil, "cleanup", kept)
+	equal(t, done, output{2, "cleanup: done; " + kept + " is now inconclusive: secret pattern in evidence stdout\n", ""})
+	equal(t, verilex(t, root, nil, "runs").stdout, kept+"  inconclusive  cleanup=done  store-open\n")
+	if plan := verilex(t, root, nil, "plan", "store-open"); strings.Contains(plan.stdout, "skip  store-open") {
+		t.Fatalf("a plan skips on the inconclusive run:\n%s", plan.stdout)
+	}
+}
+
+// The first cleanup's teardown leaves a file another user owns, as a container's root would, and
+// the cleanup fails before it scans its own evidence. The retry cannot read that file and its
+// teardown removes it, so the retry ends inconclusive instead of green. Issue #176 (S3, A4).
+func TestRetriedCleanupKeepsTeardownFileItCouldNotRead(t *testing.T) {
+	otherUser(t)
+	root := product(t)
+	mark := filepath.Join(t.TempDir(), "leak-once")
+	appendTo(t, filepath.Join(root, ".verilex", "frame", "cleanup"), "import subprocess\n"+
+		"p = os.path.join(os.environ['VERILEX_EVIDENCE'], 'prior.log')\n"+
+		"if os.path.exists("+strconv.Quote(mark)+"):\n"+
+		"    os.remove("+strconv.Quote(mark)+")\n"+
+		"    subprocess.run(['unshare', '--map-auto', '--map-root-user', 'sh', '-c', 'echo fixture > ' + p + '; chown 1:1 ' + p + '; chmod 600 ' + p], check=True)\n"+
+		"elif os.path.exists(p):\n"+
+		"    os.remove(p)\n")
+	admitted(t, root, "store-open")
+	kept := keptRun(t, verilex(t, root, nil, "run", "--keep", "store-open"))
+	write(t, mark, "", 0o600)
+	prior := filepath.Join(recordOf(t, root, kept).Dir, "frame-cleanup", "prior.log")
+	t.Cleanup(func() {
+		if _, err := os.Lstat(prior); err == nil {
+			nsExec(t, "rm", "-f", prior)
+		}
+	})
+	failCleanupOnMissingLaunch(t, root, kept, kept)
+	if _, err := os.ReadFile(prior); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("the teardown's file is not another user's: %v", err)
+	}
+	done := verilex(t, root, nil, "cleanup", kept)
+	equal(t, done, output{2, "cleanup: done; " + kept + " is now inconclusive: cannot scan evidence prior.log: permission denied\n", ""})
+	if _, err := os.Lstat(prior); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the retry's teardown did not remove the file: %v", err)
+	}
+	equal(t, verilex(t, root, nil, "runs").stdout, kept+"  inconclusive  cleanup=done  store-open\n")
+}
+
+// A retry after a modern cleanup held a newer leak over the cause an older cleanup saved on a
+// kept frame step, and then failed to save that kept run, names the newer leak. Issue #176 (S4).
+func TestRetriedCleanupKeepsHeldLeakNewerThanStoredCause(t *testing.T) {
+	root := product(t)
+	env, kept, continued := lateSecretInKeptLaunch(t, root)
+	log := keptLaunchLog(t, root, kept)
+	write(t, log, regexp.MustCompile(`ghp_A{36}`).ReplaceAllString(read(t, log), "[redacted]"), 0o600)
+	path := filepath.Join(recordOf(t, root, kept).Dir, "run.json")
+	var record map[string]any
+	if err := json.Unmarshal([]byte(read(t, path)), &record); err != nil {
+		t.Fatal(err)
+	}
+	record["frame"].([]any)[0].(map[string]any)["leak"] = "stdout"
+	saved, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, string(saved)+"\n", 0o600)
+	second := filepath.Join(recordOf(t, root, kept).Frame[0].Evidence, "second.log")
+	write(t, second, "late ghp_"+strings.Repeat("B", 36)+"\n", 0o600)
+	if failed := verilex(t, root, failingSave(t, env, recordOf(t, root, kept).Dir), "cleanup", continued); failed.code != 2 || !strings.Contains(failed.stderr, injectedSaveFault) {
+		t.Fatalf("cleanup did not fail on the kept run's record: %+v", failed)
+	}
+	contains(t, read(t, second), "[redacted]")
+	equal(t, recordOf(t, root, kept).Frame[0].Cause(), "secret pattern in evidence stdout")
+	equal(t, verilex(t, root, env, "cleanup", continued), output{2, "cleanup: done; " + continued + " is now inconclusive: secret pattern in evidence second.log\n", ""})
+	equal(t, recordOf(t, root, kept).Frame[0].Cause(), "secret pattern in evidence second.log")
 }

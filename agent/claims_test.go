@@ -93,7 +93,7 @@ for arg in "$@"; do
 done
 exec %q "$@"
 `, log, coreBin)
-	if err := os.WriteFile(spy, []byte(script), 0o700); err != nil {
+	if err := writeNoFork(spy, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	brain := writeBrain(t, dir, "#!/bin/sh\nverilex run --changed bin/tally > /dev/null\n")
@@ -175,19 +175,14 @@ func gitRepo(t *testing.T, dir, file string) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		if err = os.WriteFile(path, []byte("first\n"), 0o600); err != nil {
+		if err = writeNoFork(path, []byte("first\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := commitAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if _, err = f.WriteString("# changed\n"); err != nil {
+	if err := appendFile(path, "# changed\n"); err != nil {
 		t.Fatal(err)
 	}
 }

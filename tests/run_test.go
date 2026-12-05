@@ -80,7 +80,7 @@ func product(t *testing.T) string {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(dest, data, info.Mode().Perm())
+		return writeNoFork(dest, data, info.Mode().Perm())
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -187,7 +187,7 @@ func stores(t *testing.T, root string) []string {
 
 func write(t *testing.T, path, text string, mode fs.FileMode) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(text), mode); err != nil {
+	if err := writeNoFork(path, []byte(text), mode); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1382,4 +1382,15 @@ func TestLegacyYAMLAndProjectRegexContracts(t *testing.T) {
 		equal(t, record.Words[1].Reason, any("secret pattern in evidence custom.txt"))
 		equal(t, stores(t, root), []string{})
 	})
+}
+
+// writeNoFork is os.WriteFile for every file these tests write. The tests write scripts that a child
+// process then executes, while other goroutines of the test binary may fork. A process forked while
+// a file is open for writing inherits the write descriptor until it execs, and an exec of the file
+// in that window fails with "text file busy" (https://go.dev/issue/22315). Go's fork takes
+// syscall.ForkLock for writing, so holding it for reading keeps forks out of that window.
+func writeNoFork(path string, data []byte, mode fs.FileMode) error {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	return os.WriteFile(path, data, mode)
 }

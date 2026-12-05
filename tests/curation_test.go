@@ -823,7 +823,7 @@ func TestOnlyJudgedLiveRunsCountAsUses(t *testing.T) {
 	equal(t, green(t, root, nil, chain).Skipped, true)
 	runJSON(t, root, map[string]string{"TALLY_SIMULATE_LOCK": "1"}, chain)
 	cleanup := filepath.Join(root, ".verilex", "frame", "cleanup")
-	appendTo(t, cleanup, "\nif os.environ.get(\"LEAK\"):\n    (Path(os.environ[\"VERILEX_EVIDENCE\"]) / \"key.pem\").write_text(\"-----BEGIN PRIVATE KEY-----\\n\")\n")
+	appendTo(t, cleanup, "\nif os.environ.get(\"LEAK\"):\n    (Path(os.environ[\"VERILEX_EVIDENCE\"]) / \"key.pem\").write_text(\""+fakeSecret("-----BEGIN PRIVATE", " KEY-----")+"\\n\")\n")
 	done, leaked := runJSON(t, root, map[string]string{"LEAK": "1"}, chain)
 	equal(t, done.code, 2)
 	equal(t, verdicts(leaked), []string{"green", "green", "green"})

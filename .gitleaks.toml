@@ -1,0 +1,59 @@
+# The secret scan of `scripts/ci secrets`: gitleaks' default rules, plus the class GitGuardian flagged in
+# PR 182 (incident 42722411) that the defaults miss. Build a made-up secret at run time from parts
+# (fakeSecret in tests/), never as one literal. An allowlist entry must state why its match is no secret.
+[extend]
+useDefault = true
+
+# A literal of 10 or more token characters, quoted, as the value of a secret-named key, or as an item of
+# a list under one: `secret_patterns: ['ZT-...', ...]`. The default generic-api-key rule stops at the
+# list bracket and wants entropy 3.5; the flagged literal had 3.34.
+[[rules]]
+id = "secret-named-literal"
+description = "A quoted literal under a secret-named key, alone or in a list"
+regex = '''(?i)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}['"]?[ \t]*(?::|=|=>|:=)[ \t]*(?:\[[^\n\]]*?)?['"`]([\w.=+/-]{10,150})['"`]'''
+entropy = 3.0
+keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
+
+    # A lowercase identifier or path, such as `output_tokens` or `/nonexistent/ghp_`, names a thing: no secret has that shape.
+    [[rules.allowlists]]
+    regexes = ['''^[a-z_./-]+$''']
+
+# Every item of a list under a secret-named key, in any position: the rule above reads the key, so it sees
+# only the first candidate item on a line, and no item of a block list. A flow list (`[a, b]`, `{a, b}`, or a
+# block list inside a Go string, `\n  - b`) is on the key's line; a YAML block list (`- b`) is in the same hunk
+# below it. The scan reads only added lines, so an item whose key the commit does not add is not seen.
+[[rules]]
+id = "secret-named-flow-item"
+description = "A quoted literal as any item of a list on a secret-named key's line"
+regex = '''(?:\[|\{|,|\\n[ \t]*-)[ \t]*['"]([\w.=+/-]{10,150})['"]'''
+entropy = 3.0
+keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
+
+    [[rules.required]]
+    id = "secret-named-list-key"
+    withinLines = 0
+
+    # A lowercase identifier or path, such as `output_tokens` or `/nonexistent/ghp_`, names a thing: no secret has that shape.
+    [[rules.allowlists]]
+    regexes = ['''^[a-z_./-]+$''']
+
+[[rules]]
+id = "secret-named-block-item"
+description = "A quoted literal as an item of a YAML block list under a secret-named key"
+regex = '''(?m)^[ \t]*-[ \t]*['"]([\w.=+/-]{10,150})['"]'''
+entropy = 3.0
+keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
+
+    [[rules.required]]
+    id = "secret-named-list-key"
+
+    # A lowercase identifier or path, such as `output_tokens` or `/nonexistent/ghp_`, names a thing: no secret has that shape.
+    [[rules.allowlists]]
+    regexes = ['''^[a-z_./-]+$''']
+
+# A secret-named key that opens a list: only a condition of the two item rules, never a finding of its own.
+[[rules]]
+id = "secret-named-list-key"
+description = "A secret-named key that opens a list"
+regex = '''(?im)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}['"]?[ \t]*(?::|=|=>|:=)[ \t]*(?:\[|\\n|#.*$|$)'''
+skipReport = true

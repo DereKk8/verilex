@@ -1,0 +1,51 @@
+{
+ "version": 1,
+ "summary": "Closes #184: refuse an access(2) fallback that misses capabilities, record when exec ignores a set-ID bit, and quote the project root.",
+ "files": [
+  {
+   "path": "internal/dictionary/executable_linux.go",
+   "summary": "Adds the capability check that gates the access(2) fallback.",
+   "annotations": [
+    {
+     "newRange": [
+      21,
+      34
+     ],
+     "summary": "accessSeesCapabilities reads capget and allows the access(2) fallback only when access(2) counts this process's capabilities as exec does.",
+     "rationale": "Without faccessat2, a capable run recorded a green through access(2), and the same user without the capability reused it (#184 S1). Refusing fails safe. Verified by capability_lost_without_faccessat2 under tests/testdata/nofaccessat2: on main the capable run is green, exit 0. A real pre-5.8 kernel is unverified.",
+     "author": "fm/verilex-rare-identity"
+    }
+   ]
+  },
+  {
+   "path": "internal/dictionary/setid_linux.go",
+   "summary": "SetIDExec reports honoured, ignored, or unknown for whether exec applies set-ID bits.",
+   "annotations": [
+    {
+     "newRange": [
+      1,
+      24
+     ],
+     "summary": "SetIDExec returns unknown when the no_new_privs or statfs check fails, instead of assuming the bits are ignored.",
+     "rationale": "Assuming suppression on a failed statfs dropped the file's group from the stamp, so a chgrp under a root seccomp filter reused a green (zero-trust D1 on e4ca46e). Verified by the subtest set-group-ID input changes group without statfs: fails on e4ca46e, passes on 2851a35.",
+     "author": "fm/verilex-rare-identity"
+    }
+   ]
+  },
+  {
+   "path": "internal/fingerprint/fingerprint.go",
+   "summary": "A set-ID file's proof stamp records the identity it runs as for this process.",
+   "annotations": [
+    {
+     "newRange": [
+      277,
+      285
+     ],
+     "summary": "runsAs records owner, group, group execute and the SetIDExec answer, never the identity they imply.",
+     "rationale": "Recording facts means a failed check cannot equal either answer, and chmod 2745 still changes the stamp (#184 S2). Verified by TestSetIDThatExecIgnoresNeverReusesGreen and the statfs subtest.",
+     "author": "fm/verilex-rare-identity"
+    }
+   ]
+  }
+ ]
+}

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
+	"github.com/dlclark/regexp2"
 )
 
 // A scan whose hold fails, even with a permission error such as unreadable evidence gives, stops
@@ -25,7 +26,7 @@ func TestScanStopsWhenItsHoldFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	_, err = scan(dir, p, func(found Scan) error {
+	_, err = scanPath(t, dir, p, func(found Scan) error {
 		calls++
 		return &fs.PathError{Op: "open", Path: "run.json.tmp", Err: fs.ErrPermission}
 	})
@@ -51,7 +52,7 @@ func TestScanHoldsTheLeakBeforeItRedacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	held := []string{}
-	found, err := scan(dir, p, func(found Scan) error {
+	found, err := scanPath(t, dir, p, func(found Scan) error {
 		data, _ := os.ReadFile(path)
 		held = append(held, found.Leak+" "+strings.TrimSpace(string(data))[:9])
 		return nil
@@ -78,7 +79,7 @@ func TestScanHoldsBeforeRenamingSecretName(t *testing.T) {
 			t.Fatal(err)
 		}
 		calls := 0
-		_, err := scan(dir, p, func(found Scan) error {
+		_, err := scanPath(t, dir, p, func(found Scan) error {
 			calls++
 			if found.Leak != redactedName {
 				t.Errorf("hold got leak %q, want %q", found.Leak, redactedName)
@@ -104,7 +105,7 @@ func TestScanHoldsBeforeRenamingSecretName(t *testing.T) {
 		}
 		heldBeforeRename := false
 		calls := 0
-		found, err := scan(dir, p, func(found Scan) error {
+		found, err := scanPath(t, dir, p, func(found Scan) error {
 			calls++
 			_, statErr := os.Lstat(secretPath)
 			heldBeforeRename = statErr == nil && found.Leak == redactedName
@@ -135,7 +136,7 @@ func TestScanHoldsBeforeReplacingSecretLink(t *testing.T) {
 			t.Fatal(err)
 		}
 		calls := 0
-		_, err := scan(dir, p, func(found Scan) error {
+		_, err := scanPath(t, dir, p, func(found Scan) error {
 			calls++
 			if found.Leak != "late-link" {
 				t.Errorf("hold got leak %q, want %q", found.Leak, "late-link")
@@ -158,7 +159,7 @@ func TestScanHoldsBeforeReplacingSecretLink(t *testing.T) {
 		}
 		heldBeforeReplace := false
 		calls := 0
-		found, err := scan(dir, p, func(found Scan) error {
+		found, err := scanPath(t, dir, p, func(found Scan) error {
 			calls++
 			target, readErr := os.Readlink(link)
 			heldBeforeReplace = readErr == nil && target == secretTarget && found.Leak == "late-link"
@@ -188,7 +189,7 @@ func TestScanHoldsBeforeReplacingSecretLink(t *testing.T) {
 			t.Fatal(err)
 		}
 		calls := 0
-		_, err := scan(dir, p, func(found Scan) error {
+		_, err := scanPath(t, dir, p, func(found Scan) error {
 			calls++
 			return &fs.PathError{Op: "open", Path: "run.json.tmp", Err: fs.ErrPermission}
 		})
@@ -199,4 +200,15 @@ func TestScanHoldsBeforeReplacingSecretLink(t *testing.T) {
 			t.Fatalf("content link changed although its leak was not held: target=%q err=%v", target, readErr)
 		}
 	})
+}
+
+// scanPath scans the directory at dir through its handle, as cleanup does.
+func scanPath(t *testing.T, dir string, p []*regexp2.Regexp, hold func(Scan) error) (Scan, error) {
+	t.Helper()
+	d, err := openDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	return scanDir(d, p, hold)
 }

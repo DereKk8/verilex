@@ -2,17 +2,18 @@ package runner
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
 	"github.com/DereKk8/verilex/internal/ledger"
 	"github.com/DereKk8/verilex/internal/ticket"
 	"github.com/DereKk8/verilex/internal/verdict"
+	"golang.org/x/sys/unix"
 )
 
 type Frame struct {
@@ -224,47 +225,50 @@ func LedgerDir(project dictionary.Project) string {
 }
 
 func Save(dir string, record *Record) error {
-	if _, err := realDirectory(dir); err != nil {
+	d, err := openDir(dir)
+	if err != nil {
 		return err
+	}
+	defer d.close()
+	return saveIn(d, record)
+}
+
+// saveFault, when set, can fail a save before it writes anything. Only the test build sets it
+// (faults.go), because nothing a word or a test can plant makes a save fail.
+var saveFault func(dir string) error
+
+func saveIn(dir *dirFD, record *Record) error {
+	if saveFault != nil {
+		if err := saveFault(dir.path); err != nil {
+			return err
+		}
+	}
+	// A word may have planted a directory at the record, which a rename cannot replace. A link or
+	// any other entry there is replaced by the rename itself, never opened or written through.
+	if st, err := dir.lstat("run.json"); err == nil && uint32(st.Mode)&unix.S_IFMT == unix.S_IFDIR {
+		if err = dir.removeAll("run.json"); err != nil {
+			return err
+		}
 	}
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err
 	}
-	// A word may plant a link at the temp record: remove it, and never open through one.
-	tmp := filepath.Join(dir, "run.json.tmp")
-	if info, err := os.Lstat(tmp); err == nil && info.Mode()&fs.ModeSymlink != 0 {
-		if err = os.Remove(tmp); err != nil {
-			return err
-		}
-	}
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0600)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(append(data, '\n'))
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	// A word may have planted a directory at the record, which a rename cannot replace.
-	path := filepath.Join(dir, "run.json")
-	if info, err := os.Lstat(path); err == nil && info.IsDir() {
-		if err = os.RemoveAll(path); err != nil {
-			return err
-		}
-	}
-	return os.Rename(tmp, path)
+	return dir.swapFile("run.json", append(data, '\n'), 0600)
 }
 
 func ReadRecord(path string) (Record, error) {
-	var record Record
-	if _, err := inDirectory(filepath.Dir(path), filepath.Base(path)); err != nil {
-		return record, err
+	d, err := openDir(filepath.Dir(path))
+	if err != nil {
+		return Record{}, err
 	}
-	data, err := os.ReadFile(path)
+	defer d.close()
+	return readRecordIn(d, filepath.Base(path))
+}
+
+func readRecordIn(dir *dirFD, name string) (Record, error) {
+	var record Record
+	data, err := dir.readFileNoFollow(name)
 	if err != nil {
 		return record, err
 	}
@@ -282,14 +286,48 @@ func ReadRecord(path string) (Record, error) {
 }
 
 func LoadRuns(project dictionary.Project) ([]Record, error) {
-	paths, err := filepath.Glob(filepath.Join(RunsDir(project), "*", "run.json"))
+	runsDir, err := openDir(RunsDir(project))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return []Record{}, nil
+		}
+		return nil, err
+	}
+	defer runsDir.close()
+	entries, err := runsDir.readDir()
 	if err != nil {
 		return nil, err
 	}
 	records := []Record{}
-	for _, path := range paths {
-		r, err := ReadRecord(path)
+	for _, entry := range entries {
+		name := entry.Name()
+		st, err := runsDir.lstat(name)
 		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		kind := uint32(st.Mode) & unix.S_IFMT
+		if kind == unix.S_IFLNK {
+			return nil, &fs.PathError{Op: "open", Path: filepath.Join(runsDir.path, name), Err: errLink}
+		}
+		if kind != unix.S_IFDIR {
+			continue
+		}
+		runDir, err := runsDir.openSubdir(name)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		r, err := readRecordIn(runDir, "run.json")
+		runDir.close()
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
 			return nil, err
 		}
 		records = append(records, r)

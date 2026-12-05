@@ -5,63 +5,78 @@ package runner
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
-// execute runs a frame step or a word in a session of its own, so a timeout also stops its
-// children. With alone set, as for a word, execute returns only once no process the word started
-// is left (see stopLeftovers), so none can change the evidence after verilex reads it. A frame
-// step's children are left running, because launch and refresh start the instance. When a
-// process of the word does not stop, execute still records the exit and returns errLeftover.
+// execute opens evidence without following links and runs executeIn. Unit tests call it directly;
+// Run and cleanup open the evidence handle once from the run's directory handle and call executeIn.
 func execute(argv []string, evidence string, env []string, timeout int, stdin string, alone bool) (*int, error) {
-	if _, err := inDirectory(filepath.Dir(evidence), filepath.Base(evidence)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		if errors.Is(err, fs.ErrPermission) {
+	evDir, err := mkdirAllOpen(evidence, 0700)
+	if err != nil {
+		if errors.Is(err, errLink) {
 			return ptr(2), nil
 		}
 		return nil, err
 	}
-	if err := os.Mkdir(evidence, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return nil, err
-	}
-	for _, name := range []string{"", "stdout", "stderr"} {
-		if _, err := inEvidence(evidence, name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			if errors.Is(err, fs.ErrPermission) {
+	defer evDir.close()
+	return executeIn(argv, evDir, env, timeout, stdin, alone)
+}
+
+// executeIn runs a frame step or a word in a session of its own, so a timeout also stops its
+// children. Every read and write of stdout, stderr and exit goes through evDir with O_NOFOLLOW.
+// With alone set, as for a word, executeIn returns only once no process the word started is left
+// (see stopLeftovers), so none can change the evidence after verilex reads it. A frame step's
+// children are left running, because launch and refresh start the instance. When a process of
+// the word does not stop, executeIn still records the exit and returns errLeftover.
+func executeIn(argv []string, evDir *dirFD, env []string, timeout int, stdin string, alone bool) (*int, error) {
+	var stdoutWriter, stderrWriter io.Writer = io.Discard, io.Discard
+	if evDir != nil {
+		if err := evDir.verify(); err != nil {
+			if errors.Is(err, errLink) {
 				return ptr(2), nil
 			}
 			return nil, err
 		}
+		out, err := evDir.createFileNoFollow("stdout", 0600)
+		if err != nil {
+			if errors.Is(err, errLink) {
+				return ptr(2), nil
+			}
+			return nil, err
+		}
+		defer out.Close()
+		stderr, err := evDir.createFileNoFollow("stderr", 0600)
+		if err != nil {
+			if errors.Is(err, errLink) {
+				return ptr(2), nil
+			}
+			return nil, err
+		}
+		defer stderr.Close()
+		stdoutWriter, stderrWriter = out, stderr
 	}
-	out, err := os.Create(filepath.Join(evidence, "stdout"))
-	if err != nil {
-		return nil, err
-	}
-	defer out.Close()
-	stderr, err := os.Create(filepath.Join(evidence, "stderr"))
-	if err != nil {
-		return nil, err
-	}
-	defer stderr.Close()
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader(stdin)
-	cmd.Stdout = out
-	cmd.Stderr = stderr
+	cmd.Stdout = stdoutWriter
+	cmd.Stderr = stderrWriter
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if alone {
-		if err = adopt(); err != nil {
+		if err := adopt(); err != nil {
 			return nil, err
 		}
 	}
 	// Start and the record of the started process happen under one lock, so reapEnded never
-	// sees the process before execute counts it as its own to wait for.
+	// sees the process before executeIn counts it as its own to wait for.
 	waited.Lock()
-	err = cmd.Start()
+	err := cmd.Start()
 	if err == nil {
 		waited.pids[cmd.Process.Pid] = true
 	}
@@ -111,21 +126,24 @@ func execute(argv []string, evidence string, env []string, timeout int, stdin st
 		<-finished
 	}
 	var lingering error
-	if alone {
-		if lingering = stopLeftovers(cmd.Process.Pid, born, "VERILEX_EVIDENCE="+evidence); lingering != nil && !errors.Is(lingering, errLeftover) {
+	if alone && evDir != nil {
+		if lingering = stopLeftovers(cmd.Process.Pid, born, "VERILEX_EVIDENCE="+evDir.path); lingering != nil && !errors.Is(lingering, errLeftover) {
 			return nil, lingering
 		}
 	}
-	// A step may have replaced its run directory, evidence directory or exit with a link.
-	// Write nothing through it; the scan names the unreadable evidence.
-	if _, err := inEvidence(evidence, "exit"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if evDir == nil {
 		return code, lingering
 	}
 	text := "timeout\n"
 	if code != nil {
 		text = fmt.Sprintf("%d\n", *code)
 	}
-	if err = os.WriteFile(filepath.Join(evidence, "exit"), []byte(text), 0600); err != nil {
+	if err = evDir.writeFileNoFollow("exit", []byte(text), 0600); err != nil {
+		// A step may have replaced exit with a link, or removed its evidence directory; leave it
+		// untouched so scan or the replaced-directory check reports it.
+		if errors.Is(err, errLink) || (errors.Is(err, fs.ErrNotExist) && evDir.verify() != nil) {
+			return code, lingering
+		}
 		return nil, err
 	}
 	return code, lingering
@@ -137,53 +155,54 @@ var errBusy = errors.New("busy")
 // Lock modes: a run holds its lock exclusively while it lives, and so does a command that tears
 // down or takes over its instance; a command that only reads the run shares it.
 const (
-	exclusive = syscall.LOCK_EX
-	shared    = syscall.LOCK_SH
+	exclusive = unix.LOCK_EX
+	shared    = unix.LOCK_SH
 )
 
-// tryLock takes an advisory lock on path without waiting; it returns errBusy while another
-// process holds a lock that conflicts. The kernel drops the lock when the holder's process ends.
-func tryLock(path string, mode int) (func(), error) {
-	if _, err := inDirectory(filepath.Dir(path), filepath.Base(path)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+// tryLockIn takes an advisory lock on name inside dir without waiting or following links; it
+// returns errBusy while another process holds a lock that conflicts. The kernel drops the lock
+// when the holder's process ends. The lock file is opened only for reading, because flock needs no
+// more, so a word that makes it read-only cannot refuse a later command.
+func tryLockIn(dir *dirFD, name string, mode int) (func(), error) {
+	f, err := dir.openFileNoFollow(name, unix.O_CREAT|unix.O_RDONLY, 0600)
 	if err != nil {
 		return nil, err
 	}
-	if err = syscall.Flock(int(f.Fd()), mode|syscall.LOCK_NB); err != nil {
+	if err = ignoringEINTR(func() error { return unix.Flock(int(f.Fd()), mode|unix.LOCK_NB) }); err != nil {
 		f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
+		if errors.Is(err, unix.EWOULDBLOCK) {
 			return nil, errBusy
 		}
 		return nil, err
 	}
 	return func() {
-		// A word may have replaced the lock file while the lock was held. Put a regular file back
-		// in the run's own directory, so no later command is refused on what the word planted.
-		if _, err := realDirectory(filepath.Dir(path)); err == nil {
-			if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
-				if os.RemoveAll(path) == nil {
-					if g, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR|syscall.O_NOFOLLOW, 0600); err == nil {
-						g.Close()
-					}
+		// A word may have replaced the lock file, or taken away its owner's read and write, while
+		// the lock was held. Put verilex's own regular file back in the run's own directory, so no
+		// later command is refused on what the word left.
+		if st, err := dir.lstat(name); err == nil && uint32(st.Mode)&unix.S_IFMT != unix.S_IFREG {
+			if dir.removeAll(name) == nil {
+				if g, err := dir.openFileNoFollow(name, unix.O_CREAT|unix.O_EXCL|unix.O_RDONLY, 0600); err == nil {
+					g.Close()
 				}
+			}
+		} else if err == nil && st.Mode&0o600 != 0o600 {
+			var held unix.Stat_t
+			if fstatRaw(int(f.Fd()), &held) == nil && held.Dev == st.Dev && held.Ino == st.Ino {
+				_ = fchmodRaw(int(f.Fd()), uint32(held.Mode)&0o7777|0o600)
 			}
 		}
 		f.Close()
 	}, nil
 }
 
-// locked reports whether a process holds the lock at path exclusively. A missing lock file
-// means no process does.
-func locked(path string) bool {
-	if _, err := inDirectory(filepath.Dir(path), filepath.Base(path)); err != nil {
-		return false
-	}
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
+// lockedIn reports whether a process holds the lock at name inside dir exclusively. A missing or
+// refused lock file means no process does.
+func lockedIn(dir *dirFD, name string) bool {
+	f, err := dir.openFileNoFollow(name, unix.O_RDONLY, 0)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
-	return errors.Is(syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB), syscall.EWOULDBLOCK)
+	err = ignoringEINTR(func() error { return unix.Flock(int(f.Fd()), unix.LOCK_SH|unix.LOCK_NB) })
+	return errors.Is(err, unix.EWOULDBLOCK)
 }

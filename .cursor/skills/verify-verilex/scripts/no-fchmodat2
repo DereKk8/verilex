@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Run a command with the fchmodat2 system call answering ENOSYS, as on a Linux kernel before 6.6
+# (RHEL 9, Ubuntu 22.04). The filter passes to every child. Linux only.
+#
+# usage: no-fchmodat2 COMMAND [ARGS...]
+set -euo pipefail
+if [ $# -lt 1 ]; then
+  echo "usage: no-fchmodat2 COMMAND [ARGS...]" >&2
+  exit 2
+fi
+filter=$(cat <<'PY'
+import ctypes
+import errno
+import os
+import sys
+
+PR_SET_NO_NEW_PRIVS = 38
+PR_SET_SECCOMP = 22
+SECCOMP_MODE_FILTER = 2
+SECCOMP_RET_ALLOW = 0x7FFF0000
+SECCOMP_RET_ERRNO = 0x00050000
+SYS_FCHMODAT2 = 452  # the same number on every Linux architecture
+
+
+class SockFilter(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_ushort), ("jt", ctypes.c_ubyte), ("jf", ctypes.c_ubyte), ("k", ctypes.c_uint)]
+
+
+class SockFprog(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.POINTER(SockFilter))]
+
+
+def main():
+    rules = (SockFilter * 4)(
+        SockFilter(0x20, 0, 0, 0),  # load the system call number
+        SockFilter(0x15, 0, 1, SYS_FCHMODAT2),  # fchmodat2?
+        SockFilter(0x06, 0, 0, SECCOMP_RET_ERRNO | errno.ENOSYS),
+        SockFilter(0x06, 0, 0, SECCOMP_RET_ALLOW),
+    )
+    prog = SockFprog(len(rules), rules)
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) or libc.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.byref(prog), 0, 0):
+        print("no-fchmodat2: seccomp: " + os.strerror(ctypes.get_errno()), file=sys.stderr)
+        return 2
+    os.execvp(sys.argv[1], sys.argv[1:])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+PY
+)
+exec python3 -c "$filter" "$@"

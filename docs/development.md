@@ -25,6 +25,15 @@ on a red or inconclusive run and on drift. Onboard a changed canary word with th
 Its `canary-guards` step (`scripts/canary-guards`) replays known attacks on the canary step, each on a scratch
 copy of the checkout, and each must fail it.
 
+Its `secrets` step scans each commit a branch adds over `origin/main` with a pinned
+[gitleaks](https://github.com/gitleaks/gitleaks), and fails on a secret literal: gitleaks' default rules, plus
+the rule in `.gitleaks.toml` for a quoted literal under a secret-named key, such as an item of
+`secret_patterns`. A test that needs a made-up secret builds it at run time from parts, with `fakeSecret` in
+`tests/`, so no commit holds it whole. The step ignores `gitleaks:allow` comments and refuses a
+`.gitleaksignore`: an exception goes in `.gitleaks.toml`, with the reason its match is no secret.
+Its `secrets-check` step (`scripts/secrets-check`) runs the scan on scratch repositories: each made-up secret
+must fail it, and each joined one must pass.
+
 ## How verilex is tested
 
 Verilex has two kinds of security evidence. Each has its own test method.

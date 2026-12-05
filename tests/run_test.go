@@ -333,7 +333,7 @@ func TestDishonestWordResultsAreInconclusive(t *testing.T) {
 		{"no-preconditions", `echo '{"verdict": "fail", "detail": "broken"}'` + "\nexit 1\n", "fail without stating that its preconditions held"},
 		{"wrong-exit", `echo '{"verdict": "pass", "observation": "fine"}'` + "\nexit 1\n", "exit 1 disagrees with verdict pass"},
 		{"not-json", "echo all good\n", "stdout is not one result JSON object"},
-		{"secret", `printf -- "-----BEGIN PRIVATE KEY-----\n" > "$VERILEX_EVIDENCE/key.pem"` + "\n" + `echo '{"verdict": "pass", "observation": "fine"}'` + "\n", "secret pattern in evidence key.pem"},
+		{"secret", `printf -- "` + fakeSecret("-----BEGIN PRIVATE", " KEY-----") + `\n" > "$VERILEX_EVIDENCE/key.pem"` + "\n" + `echo '{"verdict": "pass", "observation": "fine"}'` + "\n", "secret pattern in evidence key.pem"},
 		{"secret-after-underscore", `echo "MY_ghp_$(printf 'A%.0s' $(seq 36))" > "$VERILEX_EVIDENCE/env.txt"` + "\n" + `echo '{"verdict": "pass", "observation": "fine"}'` + "\n", "secret pattern in evidence env.txt"},
 		{"secret-after-url-escape", `echo "token%3Dghp_$(printf 'A%.0s' $(seq 36))" > "$VERILEX_EVIDENCE/env.txt"` + "\n" + `echo '{"verdict": "pass", "observation": "fine"}'` + "\n", "secret pattern in evidence env.txt"},
 		{"secret-after-json-escape", `printf '%s\n' "line\\nghp_$(printf 'A%.0s' $(seq 36))" > "$VERILEX_EVIDENCE/env.txt"` + "\n" + `echo '{"verdict": "pass", "observation": "fine"}'` + "\n", "secret pattern in evidence env.txt"},
@@ -453,7 +453,7 @@ func TestCleanupEvidenceSecretLeakMakesRunInconclusive(t *testing.T) {
 	t.Parallel()
 	root := product(t)
 	path := filepath.Join(root, ".verilex", "frame", "cleanup")
-	write(t, path, read(t, path)+"\nfrom pathlib import Path\nimport os\n"+`(Path(os.environ["VERILEX_EVIDENCE"]) / "key.pem").write_text("-----BEGIN PRIVATE KEY-----\n")`+"\n", 0755)
+	write(t, path, read(t, path)+"\nfrom pathlib import Path\nimport os\n"+`(Path(os.environ["VERILEX_EVIDENCE"]) / "key.pem").write_text("`+fakeSecret("-----BEGIN PRIVATE", " KEY-----")+`\n")`+"\n", 0755)
 	done := verilex(t, root, nil, "run", "store-open")
 	equal(t, done.code, 2)
 	record := lastRun(t, root)
@@ -541,8 +541,8 @@ func TestEvidenceRedactionKeepsTheRestOfEachFile(t *testing.T) {
 	write(t, filepath.Join(root, ".verilex", "config.yaml"), "project: tally\nsecret_patterns: ['(?=PROBE-)']\n", 0644)
 	addWord(t, root, "store-glanced", `tok="ghp_$(printf 'A%.0s' $(seq 36))"
 printf 'before\377%s\377after\n' "$tok" > "$VERILEX_EVIDENCE/bytes.bin"
-printf -- '-----BEGIN PRIVATE KEY-----\nMIIBODY\n-----END PRIVATE KEY-----\nkept\n' > "$VERILEX_EVIDENCE/key.pem"
-printf -- '-----BEGIN RSA PRIVATE KEY-----\nMIIBODY\n' > "$VERILEX_EVIDENCE/cut.pem"
+printf -- '`+fakeSecret("-----BEGIN PRIVATE", " KEY-----")+`\nMIIBODY\n`+fakeSecret("-----END PRIVATE", " KEY-----")+`\nkept\n' > "$VERILEX_EVIDENCE/key.pem"
+printf -- '`+fakeSecret("-----BEGIN RSA PRIVATE", " KEY-----")+`\nMIIBODY\n' > "$VERILEX_EVIDENCE/cut.pem"
 printf 'note PROBE-1\n' > "$VERILEX_EVIDENCE/note.txt"
 printf '%s\n' "$tok" > "$OUTSIDE"
 ln -s "$OUTSIDE" "$VERILEX_EVIDENCE/linked.txt"
@@ -1016,7 +1016,7 @@ func TestEscapedSecretInUndecodableReportIsRedacted(t *testing.T) {
 		"duplicate-key":   `{"verdict": "pass", "observation": "fine", "extra": "ghp\\u005f%s", "extra": "clean"}`,
 		"second-value":    `{"verdict": "pass", "observation": "fine"}{"x": "ghp\\u005f%s"}`,
 		"byte-order-mark": `\357\273\277{"verdict": "pass", "observation": "fine", "extra": "ghp\\u005f%s"}`,
-		"cut-key-block":   `{"verdict": "pass", "observation": "ghp\\u005f%s", "key": "-----BEGIN RSA PRIVATE KEY-----MIIabc"}`,
+		"cut-key-block":   `{"verdict": "pass", "observation": "ghp\\u005f%s", "key": "` + fakeSecret("-----BEGIN RSA PRIVATE", " KEY-----") + `MIIabc"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

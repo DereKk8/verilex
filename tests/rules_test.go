@@ -432,7 +432,7 @@ func TestUnclearFootprintIsNeverSkipped(t *testing.T) {
 		t.Parallel()
 		root := product(t)
 		path := filepath.Join(root, ".verilex", "frame", "cleanup")
-		appendTo(t, path, "\nif os.environ.get(\"LEAK\"):\n    (Path(os.environ[\"VERILEX_EVIDENCE\"]) / \"key.pem\").write_text(\"-----BEGIN PRIVATE KEY-----\\n\")\n")
+		appendTo(t, path, "\nif os.environ.get(\"LEAK\"):\n    (Path(os.environ[\"VERILEX_EVIDENCE\"]) / \"key.pem\").write_text(\""+fakeSecret("-----BEGIN PRIVATE", " KEY-----")+"\\n\")\n")
 		done, leaked := runJSON(t, root, map[string]string{"LEAK": "1"}, chain)
 		equal(t, done.code, 2)
 		equal(t, verdicts(leaked), []string{"green", "green", "green"})

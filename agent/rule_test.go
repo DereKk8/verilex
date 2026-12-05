@@ -395,7 +395,7 @@ func (row rule) run(t *testing.T, product string) {
 	}
 	if row.ticket != "" {
 		path := filepath.Join(r.dir, "ticket.yaml")
-		if err := os.WriteFile(path, []byte(row.ticket), 0o600); err != nil {
+		if err := writeNoFork(path, []byte(row.ticket), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		args = append(args, "--ticket", path)
@@ -466,11 +466,11 @@ func (row rule) verilex(t *testing.T, r *ruleRun) string {
 	if err := os.MkdirAll(state, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(state, "plan"), []byte(strings.Join(row.plan, "\n")+"\n"), 0o600); err != nil {
+	if err := writeNoFork(filepath.Join(state, "plan"), []byte(strings.Join(row.plan, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(r.dir, "verilex")
-	if err := os.WriteFile(path, []byte(planVerilex), 0o700); err != nil {
+	if err := writeNoFork(path, []byte(planVerilex), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	r.env = append(r.env, "RULE_STATE="+state, "RULE_VERILEX="+coreBin, "RULE_INDEX="+row.index)
@@ -525,7 +525,7 @@ func fakeSandboxTool(body string) func(t *testing.T, r *ruleRun) {
 		if err := os.MkdirAll(fakes, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(fakes, sandboxTool()), []byte(body), 0o700); err != nil {
+		if err := writeNoFork(filepath.Join(fakes, sandboxTool()), []byte(body), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		r.env = append(r.env, "PATH="+fakes+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -553,7 +553,7 @@ func renamedProduct(t *testing.T, r *ruleRun) {
 	product := copyProduct(t, r.dir)
 	words := filepath.Join(product, ".verilex", "words", "item-listed")
 	for _, name := range []string{"notes.txt", "café.txt"} {
-		if err := os.WriteFile(filepath.Join(words, name), []byte("note\n"), 0o600); err != nil {
+		if err := writeNoFork(filepath.Join(words, name), []byte("note\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -566,7 +566,7 @@ func renamedProduct(t *testing.T, r *ruleRun) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if err := os.WriteFile(filepath.Join(words, "café.txt"), []byte("changed\n"), 0o600); err != nil {
+	if err := writeNoFork(filepath.Join(words, "café.txt"), []byte("changed\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r.product = product

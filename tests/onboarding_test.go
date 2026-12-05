@@ -68,7 +68,7 @@ func copyDirTree(src, dst string, rewrite func(rel string, data []byte) []byte) 
 		if rewrite != nil {
 			data = rewrite(rel, data)
 		}
-		return os.WriteFile(dest, data, info.Mode().Perm())
+		return writeNoFork(dest, data, info.Mode().Perm())
 	})
 }
 

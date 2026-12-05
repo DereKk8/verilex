@@ -1,10 +1,13 @@
 package tests
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
@@ -59,4 +62,69 @@ func TestSetIDThatExecIgnoresNeverReusesGreen(t *testing.T) {
 		}
 		equal(t, stdout.String(), "plan: skip 0, run 3; item-stored apple: word changed\n")
 	})
+
+	// An unprivileged tracer, such as strace -f, makes exec ignore set-ID bits, so a green recorded
+	// untraced must not stand for a traced call. Issue #192 (S2).
+	t.Run("traced", func(t *testing.T) {
+		seeded()
+		cmd, _, _ := command(root, nil, "plan", chain)
+		stdout, stderr, err := traced(t, cmd)
+		if err != nil {
+			t.Fatalf("%v: %s", err, stderr)
+		}
+		equal(t, stdout, "plan: skip 0, run 3; item-stored apple: word changed\n")
+	})
+}
+
+// traced runs cmd to its end as a ptrace tracee of this test, as strace does without -f: every
+// stop is resumed with the signal that caused it. ptrace requests must come from the thread that
+// started the tracee. The test reaps the tracee itself, so cmd writes to files, which need no
+// copying goroutine that only cmd.Wait would join.
+func traced(t *testing.T, cmd *exec.Cmd) (stdout, stderr string, err error) {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "stdout")
+	errOut := filepath.Join(filepath.Dir(out), "stderr")
+	files := make([]*os.File, 2)
+	for i, path := range []string{out, errOut} {
+		if files[i], err = os.Create(path); err != nil {
+			t.Fatal(err)
+		}
+		defer files[i].Close()
+	}
+	cmd.Stdout, cmd.Stderr = files[0], files[1]
+	err = trace(cmd)
+	return read(t, out), read(t, errOut), err
+}
+
+func trace(cmd *exec.Cmd) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Ptrace: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	pid := cmd.Process.Pid
+	for {
+		var status syscall.WaitStatus
+		if _, err := syscall.Wait4(pid, &status, 0, nil); err != nil {
+			return err
+		}
+		switch {
+		case status.Exited():
+			if status.ExitStatus() != 0 {
+				return fmt.Errorf("exit %d", status.ExitStatus())
+			}
+			return nil
+		case status.Signaled():
+			return fmt.Errorf("killed by %v", status.Signal())
+		case status.Stopped():
+			signal := status.StopSignal()
+			if signal == syscall.SIGTRAP {
+				signal = 0
+			}
+			if err := syscall.PtraceCont(pid, int(signal)); err != nil {
+				return err
+			}
+		}
+	}
 }

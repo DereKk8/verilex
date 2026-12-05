@@ -26,10 +26,12 @@ func accessSeesCapabilities() bool {
 	if err := unix.Capget(&hdr, &data[0]); err != nil {
 		return false
 	}
+	// Only CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH change whether exec may open a file.
+	const dac = 1<<unix.CAP_DAC_OVERRIDE | 1<<unix.CAP_DAC_READ_SEARCH
 	if unix.Geteuid() == 0 {
-		return data[0].Effective == data[0].Permitted && data[1].Effective == data[1].Permitted
+		return data[0].Effective&dac == data[0].Permitted&dac
 	}
-	return data[0].Effective == 0 && data[1].Effective == 0
+	return data[0].Effective&dac == 0
 }
 
 func unknownEffective(path string) error {

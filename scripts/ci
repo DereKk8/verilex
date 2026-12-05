@@ -51,7 +51,7 @@ secrets() {
   # A finding exits 3, so a gitleaks failure (1) is never reported as a secret.
   code=0
   "$tools/gitleaks" git --no-banner --log-level warn --redact --ignore-gitleaks-allow -c .gitleaks.toml --exit-code 3 \
-    -f template --report-template "$tools/report" -r - --log-opts="$main..HEAD" . || code=$?
+    -f template --report-template "$tools/report" -r - --log-opts="--no-color --remerge-diff $main..HEAD" . || code=$?
   rm -rf "$tools"
   case $code in
     0) ;;

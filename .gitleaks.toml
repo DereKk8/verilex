@@ -19,12 +19,13 @@ keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
     regexes = ['''^[a-z_./-]+$''']
 
 # Every item of a list under a secret-named key, in any position: the rule above reads the key, so it sees
-# only the first candidate item on a line, and no item of a block list. A flow list (`[a, b]`, or a block
-# list inside a Go string, `\n  - b`) is on the key's line; a YAML block list (`- b`) is on the lines below it.
+# only the first candidate item on a line, and no item of a block list. A flow list (`[a, b]`, `{a, b}`, or a
+# block list inside a Go string, `\n  - b`) is on the key's line; a YAML block list (`- b`) is in the same hunk
+# below it. The scan reads only added lines, so an item whose key the commit does not add is not seen.
 [[rules]]
 id = "secret-named-flow-item"
 description = "A quoted literal as any item of a list on a secret-named key's line"
-regex = '''(?:\[|,|\\n[ \t]*-)[ \t]*['"]([\w.=+/-]{10,150})['"]'''
+regex = '''(?:\[|\{|,|\\n[ \t]*-)[ \t]*['"]([\w.=+/-]{10,150})['"]'''
 entropy = 3.0
 keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
 
@@ -45,7 +46,6 @@ keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
 
     [[rules.required]]
     id = "secret-named-list-key"
-    withinLines = 20
 
     # A lowercase identifier or path, such as `output_tokens` or `/nonexistent/ghp_`, names a thing: no secret has that shape.
     [[rules.allowlists]]
@@ -55,5 +55,5 @@ keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
 [[rules]]
 id = "secret-named-list-key"
 description = "A secret-named key that opens a list"
-regex = '''(?im)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}['"]?[ \t]*(?::|=|=>|:=)[ \t]*(?:\[|\\n|$)'''
+regex = '''(?im)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}['"]?[ \t]*(?::|=|=>|:=)[ \t]*(?:\[|\\n|#.*$|$)'''
 skipReport = true

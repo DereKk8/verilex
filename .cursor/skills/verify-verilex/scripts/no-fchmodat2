@@ -1,9 +1,14 @@
-#!/usr/bin/env python3
-"""Run a command with the fchmodat2 system call answering ENOSYS, as on a Linux kernel before 6.6
-(RHEL 9, Ubuntu 22.04). The filter passes to every child. Linux only.
-
-usage: no-fchmodat2 COMMAND [ARGS...]
-"""
+#!/usr/bin/env bash
+# Run a command with the fchmodat2 system call answering ENOSYS, as on a Linux kernel before 6.6
+# (RHEL 9, Ubuntu 22.04). The filter passes to every child. Linux only.
+#
+# usage: no-fchmodat2 COMMAND [ARGS...]
+set -euo pipefail
+if [ $# -lt 1 ]; then
+  echo "usage: no-fchmodat2 COMMAND [ARGS...]" >&2
+  exit 2
+fi
+filter=$(cat <<'PY'
 import ctypes
 import errno
 import os
@@ -26,9 +31,6 @@ class SockFprog(ctypes.Structure):
 
 
 def main():
-    if len(sys.argv) < 2:
-        print(__doc__.strip().splitlines()[-1], file=sys.stderr)
-        return 2
     rules = (SockFilter * 4)(
         SockFilter(0x20, 0, 0, 0),  # load the system call number
         SockFilter(0x15, 0, 1, SYS_FCHMODAT2),  # fchmodat2?
@@ -45,3 +47,6 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+PY
+)
+exec python3 -c "$filter" "$@"

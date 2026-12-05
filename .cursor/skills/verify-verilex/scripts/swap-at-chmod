@@ -1,9 +1,20 @@
-# gdb Python driver, Linux x86_64 only. Run verilex under gdb with it:
-#   SWAP_SESSION="$S" gdb -q -batch -x swap-at-chmod.py --args verilex run ...
-# It stops verilex at each fchmodat system call. At the first one, after the probe word wrote its
-# run directory to $S/tally/chmod.ready, that names `run.json` or `run.lock` or an open file
-# (`/proc/self/fd/N`), it moves the run's `run.json` (or `SWAP_NAME`) aside and puts a link to
-# $S/chmod-outside in its place, then lets the call run. It logs every stop to $S/swap-at-chmod.log.
+#!/usr/bin/env bash
+# Run COMMAND (verilex) under gdb, Linux x86_64 only, and stop it at each fchmodat system call. At
+# the first one, after the probe word wrote its run directory to SESSION/tally/chmod.ready, that
+# names `run.json`, `run.lock` or an open file (`/proc/self/fd/N`), move the run's NAME aside and
+# put a link to SESSION/chmod-outside in its place, then let the call run. Every stop is logged to
+# SESSION/swap-at-chmod.log.
+#
+# usage: swap-at-chmod SESSION NAME COMMAND [ARGS...]    (NAME is run.json or run.lock)
+set -euo pipefail
+if [ $# -lt 3 ]; then
+  echo "usage: swap-at-chmod SESSION NAME COMMAND [ARGS...]" >&2
+  exit 2
+fi
+S=$1 NAME=$2
+shift 2
+driver="$S/swap-at-chmod.py"
+cat > "$driver" <<'PY'
 import gdb
 import os
 
@@ -45,3 +56,5 @@ while gdb.selected_inferior().pid != 0:
         break
 log.write("end swapped=%s outside=%s\n" % (swapped, mode()))
 log.close()
+PY
+SWAP_SESSION="$S" SWAP_NAME="$NAME" exec gdb -q -batch -x "$driver" --args "$@"

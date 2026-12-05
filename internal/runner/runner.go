@@ -751,6 +751,11 @@ func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp, earlie
 			if ok && (earlierCause.Cause() == "" || h.Over != nil && *h.Over == stored) {
 				earlierCause = h.Scan
 			}
+			// A verilex from before leaks were held redacted a late leak and, when its cleanup
+			// failed, saved it nowhere: on a frame step with no cause, only its marker shows it.
+			if earlierCause.Cause() == "" && stored.Cause() == "" && len(cleaned) > 0 {
+				earlierCause.Leak = markedEntry(frames[i].Evidence)
+			}
 			if earlierCause.Cause() != "" {
 				if err := holdCause(record, dir, run, frames[i].Step, earlierCause, stored); err != nil {
 					return false, err
@@ -810,8 +815,15 @@ func rescanFrames(record *Record, dir string, patterns []*regexp2.Regexp, earlie
 				return "", err
 			}
 		}
-		if pathPresent(filepath.Join(earlierDir, "frame-cleanup")) {
+		if teardown := filepath.Join(earlierDir, "frame-cleanup"); pathPresent(teardown) {
 			cleaned = append(cleaned, earlier.Known)
+			// A cleanup of the kept run that failed after its teardown saved no cleanup frame
+			// step, so nothing scanned that teardown's evidence: scan it as that run's.
+			if !slices.ContainsFunc(earlier.Frame, func(f Frame) bool { return f.Step == "cleanup" }) {
+				if _, err := check(earlier.Run, []Frame{{Step: "cleanup", Evidence: teardown}}, true); err != nil {
+					return "", err
+				}
+			}
 		}
 		previous = earlier.Continues
 	}
@@ -1015,12 +1027,34 @@ func markedEntry(dir string) string {
 			found = entry.Name()
 			return nil
 		}
-		if entry.Type().IsRegular() {
-			if data, err := os.ReadFile(path); err == nil && bytes.Contains(data, []byte(redacted)) {
-				found = entry.Name()
-			}
+		if entry.Type().IsRegular() && fileHolds(path, redacted) {
+			found = entry.Name()
 		}
 		return nil
 	})
 	return found
+}
+
+// fileHolds reports whether the file at path holds text, reading it in bounded chunks.
+func fileHolds(path, text string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	buf := make([]byte, 64<<10)
+	carry := 0
+	for {
+		n, err := file.Read(buf[carry:])
+		end := carry + n
+		if bytes.Contains(buf[:end], []byte(text)) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+		// Keep the tail that could start the text across the next read.
+		carry = min(len(text)-1, end)
+		copy(buf, buf[end-carry:end])
+	}
 }

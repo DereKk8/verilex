@@ -220,7 +220,11 @@ func file(path string, info fs.FileInfo, perm func(fs.FileInfo) fs.FileMode, run
 		// A set-user-ID or set-group-ID file runs as its owner or group, so a green recorded
 		// before a chown or chgrp is not evidence for the identity it runs as now.
 		if st, ok := info.Sys().(*syscall.Stat_t); ok && info.Mode()&(fs.ModeSetuid|fs.ModeSetgid) != 0 {
-			fmt.Fprintf(sum, "runs as %s\n", runsAs(path, info.Mode(), st.Uid, st.Gid))
+			facts, err := runsAs(path, info.Mode(), st.Uid, st.Gid)
+			if err != nil {
+				return "", err
+			}
+			fmt.Fprintf(sum, "runs as %s\n", facts)
 		}
 	}
 	if _, err = io.Copy(sum, f); err != nil {
@@ -279,7 +283,13 @@ func Of(text string) string {
 // process execs it: its owner and group, whether group execute is set (Linux applies
 // set-group-ID only with it, macOS without it), and whether exec applies the bits here. It
 // records the facts, never the identity they imply, so two states share a stamp only when every
-// fact matches, and a check that fails can never pass for one that succeeded.
-func runsAs(path string, mode fs.FileMode, uid, gid uint32) string {
-	return fmt.Sprintf("%d:%d, group execute %t, set-ID %s", uid, gid, mode.Perm()&0o010 != 0, dictionary.SetIDExec(path))
+// fact matches. When verilex cannot tell whether exec applies the bits, runsAs returns an error,
+// so the step has no stamp and runs live: two checks that fail say nothing about whether the
+// mount, no_new_privs or a tracer changed between them.
+func runsAs(path string, mode fs.FileMode, uid, gid uint32) (string, error) {
+	state := dictionary.SetIDExec(path)
+	if state == "unknown" {
+		return "", fmt.Errorf("cannot tell whether exec applies the set-ID bits of %s", path)
+	}
+	return fmt.Sprintf("%d:%d, group execute %t, set-ID %s", uid, gid, mode.Perm()&0o010 != 0, state), nil
 }

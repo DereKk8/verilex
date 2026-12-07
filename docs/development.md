@@ -28,8 +28,9 @@ copy of the checkout, and each must fail it.
 Its `secrets` step scans each commit a branch adds over `origin/main` with a pinned
 [gitleaks](https://github.com/gitleaks/gitleaks), and fails on a secret literal: gitleaks' default rules, plus
 the rules in `.gitleaks.toml` for a quoted literal under a secret-named key, alone, as any item of a list on the
-key's line, or as a `- item` of a block list whose key the same commit adds, such as `secret_patterns`. A merge
-of more than two parents is refused, and a git error fails the step. A test that needs a made-up secret builds it at run time from parts, with `fakeSecret` in
+key's line, or as a `- item` of a block list added with its key, with no unchanged line between them, such as
+`secret_patterns`; a quote may be escaped, as in YAML inside a Go string. A merge of more than two parents is
+refused, and a git error or a killed git fails the step. A test that needs a made-up secret builds it at run time from parts, with `fakeSecret` in
 `tests/`, so no commit holds it whole. The step ignores `gitleaks:allow` comments and refuses a
 `.gitleaksignore`: an exception goes in `.gitleaks.toml`, with the reason its match is no secret.
 Its `secrets-check` step (`scripts/secrets-check`) runs the scan on scratch repositories: each made-up secret

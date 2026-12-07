@@ -55,16 +55,19 @@ secrets() {
   # A finding exits 3, so a gitleaks failure (1) is never reported as a secret.
   code=0
   # --text, --no-textconv and --no-ext-diff: no attribute or driver turns a patch into "Binary files differ".
-  "$tools/gitleaks" git --no-banner --log-level warn --redact --ignore-gitleaks-allow -c .gitleaks.toml --exit-code 3 \
+  "$tools/gitleaks" git --no-banner --no-color --log-level debug --redact --ignore-gitleaks-allow -c .gitleaks.toml --exit-code 3 \
     -f template --report-template "$tools/report" -r - \
     --log-opts="--no-color --text --no-textconv --no-ext-diff --remerge-diff $main..HEAD" . 2>"$tools/log" || code=$?
-  cat "$tools/log" >&2
-  # gitleaks logs a git error, such as a git older than 2.36 refusing --remerge-diff, and still exits 0.
-  if [ "$code" = 0 ] && grep -q 'ERR' "$tools/log"; then code=1; fi
+  # gitleaks still exits 0 when git fails. A git error on stderr, such as a git older than 2.36 refusing
+  # --remerge-diff, is an ERR line; a git that exits non-zero or is killed with no message is only a DBG
+  # "command aborted" line, so the log is kept at debug level and shown without its DBG and INF lines.
+  grep -E '^[^ ]+ (WRN|ERR|FTL) |^[^ ]+ DBG command aborted' "$tools/log" >&2 || :
+  if [ "$code" = 0 ] && grep -qE '^[^ ]+ (ERR|FTL) |^[^ ]+ DBG command aborted' "$tools/log"; then code=git; fi
   rm -rf "$tools"
   case $code in
     0) ;;
     3) echo "secrets: a commit adds a secret literal; build a made-up one at run time (fakeSecret in tests/)"; return 1 ;;
+    git) echo "secrets: git failed under gitleaks (see above), so no commit was scanned"; return 1 ;;
     *) echo "secrets: gitleaks failed (exit $code), so no commit was scanned"; return 1 ;;
   esac
 }

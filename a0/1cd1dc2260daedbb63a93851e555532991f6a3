@@ -1,0 +1,315 @@
+{
+ "version": 1,
+ "summary": "Moves every run and evidence read, write, scan and cleanup onto directory handles, stops planted, swapped or read-only entries from redirecting, hanging or blocking a run, and carries the zero-trust fixes S6, N1, S2, V2 and S1.",
+ "files": [
+  {
+   "path": "internal/runner/dirfd.go",
+   "summary": "Opens folders with openat O_DIRECTORY|O_NOFOLLOW from the root down and offers the no-follow file operations the runner uses.",
+   "annotations": [
+    {
+     "newRange": [
+      498,
+      525
+     ],
+     "summary": "createFileNoFollow replaces a sole regular file and refuses any other planted entry, including hard links.",
+     "rationale": "Because an O_TRUNC open of a fixed name wrote through a hard link to an outside file, the entry is removed then created O_EXCL. A non-regular or multi-link entry is refused, so the step is inconclusive as PR 97 expects for links. Verified by TestEvidenceHardLinkIsNotWrittenThrough and TestEvidenceRecordLinkIsNotFollowed.",
+     "author": "fm/verilex-evidence-handles"
+    },
+    {
+     "newRange": [
+      335,
+      373
+     ],
+     "summary": "restoreOwnerAccess repairs a run directory a word made read-only; ownEntry decides whether frame-cleanup or pycache is verilex's own.",
+     "rationale": "Issue 171: a read-only run directory or frame-cleanup stopped teardown on every route. verilex repairs its own run directory, but treats a read-only or foreign frame-cleanup as blocked and uses a private folder. Verified by TestCleanupDestinationPlantedByWord run-dir-* and frame-cleanup-read-only on all three routes.",
+     "author": "fm/verilex-evidence-handles"
+    },
+    {
+     "newRange": [
+      622,
+      646
+     ],
+     "summary": "removeAll tries rmdir before opening, so an empty closed directory at run.json or run.lock goes without any chmod.",
+     "rationale": "S6 and N1: a word's mode-000 empty directory there blocked the record. The owner-access chmod for a full closed directory was removed in 4ab67c7 (S1) because a hard link swapped in before the chmod let verilex change an outside file's mode; a full closed directory now fails as on base. Verified: TestCleanupDestinationPlantedByWord, TestClosedFullRecordDirectoryIsNotOpened, and the gdb hard-link swap (777 on 027dc2f, 600 on 4ab67c7).",
+     "author": "fm/verilex-evidence-handles"
+    },
+    {
+     "newRange": [
+      373,
+      377
+     ],
+     "summary": "holds checks a frame folder against its name inside the parent handle instead of its full path.",
+     "rationale": "ZT S2: a run directory moved by the cleanup step made its own frames look unreadable, so the retry named the wrong cause. Verified by TestRetriedCleanupAfterKillWithMovedRunDirectoryKeepsLateSecret.",
+     "author": "fm/verilex-evidence-handles"
+    },
+    {
+     "newRange": [
+      391,
+      408
+     ],
+     "summary": "chmodNoFollow hands an unsupported fchmodat with AT_SYMLINK_NOFOLLOW to chmodFallback instead of a plain fchmodat that follows links.",
+     "rationale": "Because x/sys returns EOPNOTSUPP when the kernel lacks fchmodat2 (Linux before 6.6), the old fstatat-then-fchmodat fallback let a link swapped in between redirect the chmod outside the run (V2, and the scan path of issue 186). Verified: go test -run TestChmodWithoutFchmodat2 ./internal/runner fails with the old fallback (outside mode 777) and passes now.",
+     "author": "fm/verilex-evidence-handles"
+    }
+   ]
+  },
+  {
+   "path": "internal/runner/execute.go",
+   "summary": "Runs steps against evidence handles and keeps run.lock usable whatever a word did to it.",
+   "annotations": [
+    {
+     "newRange": [
+      188,
+      192
+     ],
+     "summary": "tryLockIn's release puts back a regular run.lock and restores owner read and write through the held descriptor.",
+     "rationale": "Issue 171 S2: a 0400 or 0000 run.lock made verilex cleanup refuse forever. The lock is opened O_RDONLY because flock needs no write, and the mode is fixed on the held fd so no path is followed. A run killed before release keeps a 0000 lock; unverified beyond normal exit.",
+     "author": "fm/verilex-evidence-handles"
+    }
+   ]
+  },
+  {
+   "path": "internal/runner/record.go",
+   "summary": "Saves records through a random temporary name inside the run directory handle.",
+   "annotations": [
+    {
+     "newRange": [
+      232,
+      242
+     ],
+     "summary": "saveFault lets only the verilexfaults test build fail a save, because nothing plantable can fail one any more.",
+     "rationale": "Six retry tests used a directory at run.json.tmp to fail a save; the issue 164 fix removed that failure. The hook is nil in release builds; go vet and staticcheck pass with and without the tag.",
+     "author": "fm/verilex-evidence-handles"
+    }
+   ]
+  },
+  {
+   "path": "internal/runner/plan.go",
+   "summary": "Holds a recorded run through its directory handle and names a run directory that became a link.",
+   "annotations": [
+    {
+     "newRange": [
+      198,
+      225
+     ],
+     "summary": "hold refuses a run directory replaced by a link after the run and says how to restore it.",
+     "rationale": "Issue 159 A2: the refusal only said 'is not a run', so nobody knew the kept instance needed the directory back. Verified by TestKeptRunDirectoryReplacedByLinkAfterTheRun and a live verify-verilex session.",
+     "author": "fm/verilex-evidence-handles"
+    }
+   ]
+  },
+  {
+   "path": "internal/runner/runner.go",
+   "summary": "Runs the trust frame on handles and keeps PR 97 and issue 161 cleanup rules on top of them.",
+   "annotations": [
+    {
+     "newRange": [
+      486,
+      497
+     ],
+     "summary": "word restores owner access to the run directory right after each word, before verify and scan.",
+     "rationale": "A word that set its run directory to 0000 made evDir.verify fail and turned a genuine green inconclusive. Verified by the run-dir-closed plant on run, keep and continue routes.",
+     "author": "fm/verilex-evidence-handles"
+    },
+    {
+     "newRange": [
+      697,
+      713
+     ],
+     "summary": "cleanupIn sends cleanup to a private folder when frame-cleanup or pycache is not verilex's own, or when a link appears before the open.",
+     "rationale": "Issue 159 A1 and 171 S1: a racing link or read-only folder skipped the cleanup frame step. Falling back keeps teardown on every route. The A1 race is covered by the errLink fallback, not by a timing test.",
+     "author": "fm/verilex-evidence-handles"
+    },
+    {
+     "newRange": [
+      819,
+      834
+     ],
+     "summary": "cleanupIn names 'run directory was replaced or removed' or '<name> was replaced or blocked' with the cleanup folder.",
+     "rationale": "Issue 159 S3 and S6: the old text said 'replaced by a link' for files, FIFOs and removed directories. Tests in cleanup_destination_test.go and run_test.go pin the wording.",
+     "author": "fm/verilex-evidence-handles"
+    },
+    {
+     "newRange": [
+      1128,
+      1128
+     ],
+     "summary": "holdCause always saves the held leak through the run directory's handle, even when the directory's path fails its check.",
+     "rationale": "ZT S2: skipping the save but still redacting let a killed cleanup be retried to a green record. A failed save now stops the scan before it redacts. holdLate and startCleanupIn changed the same way; startCleanupIn tolerates a removed directory so teardown still runs.",
+     "author": "fm/verilex-evidence-handles"
+    },
+    {
+     "newRange": [
+      1220,
+      1228
+     ],
+     "summary": "evidenceDigestIn computes PR 170's frame-evidence digest through handles, in the same byte format as main's path-based digest.",
+     "rationale": "Merge of origin/main f630806: PR 170 compared Known digests by path. Matching bytes let a Known digest saved by main's build compare equal on a retry by this build; any mismatch only makes the cause count as late. Verified by go test ./... including the #168 tests.",
+     "author": "fm/verilex-evidence-handles"
+    },
+    {
+     "newRange": [
+      672,
+      689
+     ],
+     "summary": "cleanupIn holds an earlier teardown's leak, an unreadable frame-cleanup, or an older verilex's redaction marker before the retry's teardown rewrites it.",
+     "rationale": "Merge resolution of main #185 onto handles: main scanned by path; here frame-cleanup is opened through the run handle, a link or closed folder counts as Unread, and a missing folder holds nothing (as before the merge). Verified by the #185 tests in tests/leftover_test.go and scripts/ci.",
+     "author": "fm/verilex-evidence-handles"
+    },
+    {
+     "newRange": [
+      1272,
+      1276
+     ],
+     "summary": "digestTree hashes each regular file's size and modification time before its bytes, in the same format as main's evidenceDigest after #185.",
+     "rationale": "A redaction can restore the bytes a late write replaced but still rewrites the file, so the time must count. Size and time come from the opened file, not a later lstat. Verified by the #185 digest tests; a digest saved by a verilex before #185 no longer matches, which counts as late (inconclusive), as main documents.",
+     "author": "fm/verilex-evidence-handles"
+    },
+    {
+     "newRange": [
+      1296,
+      1305
+     ],
+     "summary": "markedEntry finds the redaction marker in a name or regular file through handles, without following links.",
+     "rationale": "Port of main #185's path-based markedEntry: a link or a swapped folder can no longer make verilex read outside the evidence. Verified by the #185 older-verilex retry tests.",
+     "author": "fm/verilex-evidence-handles"
+    },
+    {
+     "newRange": [
+      949,
+      952
+     ],
+     "summary": "The rescan finds an older verilex's redaction marker on a frame step with no cause, through the run handle.",
+     "rationale": "Merge of main #197 (bd9be2f) onto handles: main called markedEntry by path; here the frame folder is opened through the run directory's handle. Verified by the #197 tests in tests/leftover_test.go and scripts/ci on a01cd1d.",
+     "author": "fm/verilex-evidence-handles"
+    },
+    {
+     "newRange": [
+      1046,
+      1047
+     ],
+     "summary": "The rescan scans a failed earlier cleanup's teardown evidence as that kept run's frame-cleanup, through the kept run's handle.",
+     "rationale": "Merge of main #197: main called check by path after closing nothing; here check runs on earlierDir before it closes, and its error joins the loop's error. Verified by scripts/ci on a01cd1d.",
+     "author": "fm/verilex-evidence-handles"
+    },
+    {
+     "newRange": [
+      1329,
+      1332
+     ],
+     "summary": "fileHolds reads a regular file in bounded chunks after opening it inside its folder handle without following links.",
+     "rationale": "Merge of main #197's bounded search with this PR's handle rule; main opened by path. Verified by scripts/ci on a01cd1d.",
+     "author": "fm/verilex-evidence-handles"
+    }
+   ]
+  },
+  {
+   "path": "internal/runner/faults.go",
+   "summary": "Test-only build file that fails record saves into the directory VERILEX_FAULT_SAVE names.",
+   "annotations": [
+    {
+     "newRange": [
+      1,
+      21
+     ],
+     "summary": "faults.go exists only under the verilexfaults tag, which tests/run_test.go TestMain builds with.",
+     "rationale": "Keeps fault injection out of the release binary while preserving the issue 125 and 140 retry tests. scripts/ci passed with the tagged test binary.",
+     "author": "fm/verilex-evidence-handles"
+    }
+   ]
+  },
+  {
+   "path": "tests/leftover_test.go",
+   "summary": "Retry tests now fail saves through the test build's injected fault instead of a planted run.json.tmp.",
+   "annotations": [
+    {
+     "newRange": [
+      1137,
+      1150
+     ],
+     "summary": "failingSave adds VERILEX_FAULT_SAVE for one verilex call so its record saves fail like a full disk.",
+     "rationale": "The assertions of the six tests are unchanged; only the injector changed, because a planted blocker can no longer fail a save.",
+     "author": "fm/verilex-evidence-handles"
+    },
+    {
+     "newRange": [
+      1426,
+      1426
+     ],
+     "summary": "The #185 newer-held-leak test fails its first save with the verilexfaults save fault instead of a run.json.tmp directory.",
+     "rationale": "Since #164 a planted run.json.tmp no longer blocks a save, so main's blocker would let the first cleanup succeed. Verified: go test -run TestRetriedCleanupKeepsHeldLeakNewerThanStoredCause ./tests passes.",
+     "author": "fm/verilex-evidence-handles"
+    }
+   ]
+  },
+  {
+   "path": "internal/runner/chmod_linux.go",
+   "summary": "Changes a closed entry's mode on Linux without fchmodat2 through an O_PATH handle, never through a link.",
+   "annotations": [
+    {
+     "newRange": [
+      13,
+      35
+     ],
+     "summary": "chmodFallback opens the entry with O_PATH|O_NOFOLLOW, refuses a link, and chmods that inode through /proc/self/fd.",
+     "rationale": "The chmod reaches exactly the inode opened inside the parent handle, as glibc's own emulation does, so a later swap of the name cannot redirect it. Without /proc the chmod fails and the caller keeps its first error, so the entry stays unreadable and the step inconclusive. Verified by TestChmodWithoutFchmodat2 (seccomp-blocked fchmodat2, RENAME_EXCHANGE race) and the verify-skill gdb scenario: outside mode 777 on 9f8bb1e, 700 here. Not verified on a real pre-6.6 kernel.",
+     "author": "fm/verilex-evidence-handles"
+    }
+   ]
+  },
+  {
+   "path": "internal/runner/chmod_other.go",
+   "summary": "Refuses the chmod fallback on systems other than Linux.",
+   "annotations": [
+    {
+     "newRange": [
+      1,
+      17
+     ],
+     "summary": "chmodFallback refuses with EOPNOTSUPP on non-Linux systems, because O_PATH does not exist there.",
+     "rationale": "darwin and the BSDs honor AT_SYMLINK_NOFOLLOW in fchmodat, so this path should not run there; if it does, refusing keeps the entry closed instead of following a link. Verified by GOOS=darwin go vet and TestChmodFallbackRefuses (builds on non-Linux only; not run on darwin locally).",
+     "author": "fm/verilex-evidence-handles"
+    }
+   ]
+  },
+  {
+   "path": "internal/runner/chmod_linux_test.go",
+   "summary": "Proves chmodNoFollow never follows a link when fchmodat2 is missing.",
+   "annotations": [
+    {
+     "newRange": [
+      51,
+      64
+     ],
+     "summary": "TestChmodWithoutFchmodat2 re-runs itself in a child with a seccomp filter that makes fchmodat2 return ENOSYS.",
+     "rationale": "The host kernel has fchmodat2, so only a filter forces the fallback; the first subtest asserts fchmodat with AT_SYMLINK_NOFOLLOW really returns EOPNOTSUPP. The race subtest requires both a change and a refusal so the swap provably interleaved. Verified: -race -count=5 passes; the old fallback fails it.",
+     "author": "fm/verilex-evidence-handles"
+    },
+    {
+     "newRange": [
+      131,
+      152
+     ],
+     "summary": "The subtest expects removeAll to refuse a closed full directory and leave it at mode 000.",
+     "rationale": "Owner-approved expectation change for S1 option 1 (cut back): verilex no longer chmods that directory. Verified: go test -run TestChmodWithoutFchmodat2 ./internal/runner.",
+     "author": "fm/verilex-evidence-handles"
+    }
+   ]
+  },
+  {
+   "path": "tests/cleanup_destination_test.go",
+   "summary": "Plants entries where cleanup writes and checks every route still tears down and stays inside the run.",
+   "annotations": [
+    {
+     "newRange": [
+      190,
+      236
+     ],
+     "summary": "TestClosedFullRecordDirectoryIsNotOpened asserts a closed full run.json or run.lock stays at mode 000 and fails as on base.",
+     "rationale": "Replaces the record-closed-full-dir plant, which expected green through the removed chmod. Behavior matched against origin/main with a probe test: run.json run exit 2 with permission denied, run.lock run green, kept-run cleanup refused. Owner approved this expectation change (steer 014).",
+     "author": "fm/verilex-evidence-handles"
+    }
+   ]
+  }
+ ]
+}

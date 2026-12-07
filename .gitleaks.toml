@@ -24,7 +24,9 @@ keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
 # block list inside a Go string, `\n  - b`) is on the key's line; a YAML block list (`- b`) is in the same hunk
 # below it, with no unchanged line between them, also as the next line of a Go or Python string
 # (`"  - b\n"`). The scan reads only added lines, so an item whose key the
-# commit does not add, or adds in another hunk, is not seen.
+# commit does not add, or adds in another hunk, is not seen. Not caught either: a block list built from joined
+# line strings (Go strings.Join, Python '\n'.join), a concatenated line that starts with `+`, or a part of a Go
+# raw string (https://github.com/DereKk8/verilex/issues/222).
 [[rules]]
 id = "secret-named-flow-item"
 description = "A quoted literal as any item of a list on a secret-named key's line"

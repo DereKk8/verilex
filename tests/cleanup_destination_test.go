@@ -190,7 +190,8 @@ func TestCleanupDestinationPlantedByWord(t *testing.T) {
 // A closed directory a word leaves full at run.json or run.lock is never opened or given its owner
 // access back, because a process could swap a hard link to an outside file in at that name before
 // the chmod. The run then fails as before #178: a closed run.json makes the run inconclusive, and
-// a kept run with either entry cannot be cleaned up until a user opens the directory again.
+// a kept run with either entry cannot be cleaned up until a user removes the directory (and a kept
+// run.json run saved no record at all, #187).
 // Zero-trust re-check of #178 (S1).
 func TestClosedFullRecordDirectoryIsNotOpened(t *testing.T) {
 	for _, name := range []string{"run.json", "run.lock"} {

@@ -627,12 +627,6 @@ func (d *dirFD) removeAll(name string) error {
 		return &fs.PathError{Op: "remove", Path: filepath.Join(d.path, name), Err: err}
 	}
 	sub, err := d.openSubdir(name)
-	if errors.Is(err, fs.ErrPermission) && !errors.Is(err, errLink) && int(st.Uid) == os.Geteuid() {
-		// A word closed a directory it left full: verilex gives its owner access back to empty it.
-		if chmodErr := d.chmodNoFollow(name, uint32(st.Mode)&0o7777|0o700); chmodErr == nil {
-			sub, err = d.openSubdir(name)
-		}
-	}
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil

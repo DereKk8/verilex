@@ -128,7 +128,7 @@ func TestChmodWithoutFchmodat2(t *testing.T) {
 		}
 	})
 
-	t.Run("removes a closed full directory", func(t *testing.T) {
+	t.Run("leaves a closed full directory closed", func(t *testing.T) {
 		d, run, _ := setup(t)
 		dir := filepath.Join(run, "run.json")
 		if err := os.Mkdir(dir, 0o700); err != nil {
@@ -140,11 +140,15 @@ func TestChmodWithoutFchmodat2(t *testing.T) {
 		if err := os.Chmod(dir, 0); err != nil {
 			t.Fatal(err)
 		}
-		if err := d.removeAll("run.json"); err != nil {
-			t.Fatal(err)
+		// Giving it owner access back could change an outside file swapped in at its name.
+		if err := d.removeAll("run.json"); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("removeAll of a closed full directory returned %v, want a permission error", err)
 		}
-		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("closed full directory still there: %v", err)
+		if got := modeOf(t, dir); got != os.ModeDir {
+			t.Fatalf("closed full directory mode = %v, want d---------", got)
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
 		}
 	})
 

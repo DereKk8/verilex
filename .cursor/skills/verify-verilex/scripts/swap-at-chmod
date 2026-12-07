@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
-# Run COMMAND (verilex) under gdb, Linux x86_64 only, and stop it at each fchmodat system call. At
-# the first one, after the probe word wrote its run directory to SESSION/tally/chmod.ready, that
-# names `run.json`, `run.lock` or an open file (`/proc/self/fd/N`), move the run's NAME aside and
-# put a link to SESSION/chmod-outside in its place, then let the call run. Every stop is logged to
-# SESSION/swap-at-chmod.log.
+# Run COMMAND (verilex) under gdb, Linux x86_64 only, and stop it at each fchmodat and fchmodat2
+# system call. At the first one, after the probe word wrote its run directory to
+# SESSION/tally/chmod.ready, that names `run.json`, `run.lock` or an open file (`/proc/self/fd/N`),
+# move the run's NAME aside and put a KIND (symlink or hardlink) to SESSION/chmod-outside in its
+# place, then let the call run. Every stop is logged to SESSION/swap-at-chmod.log.
 #
-# usage: swap-at-chmod SESSION NAME COMMAND [ARGS...]    (NAME is run.json or run.lock)
+# usage: swap-at-chmod SESSION NAME KIND COMMAND [ARGS...]
+#   NAME is run.json or run.lock; KIND symlink needs a directory at SESSION/chmod-outside, and
+#   KIND hardlink a regular file there.
 set -euo pipefail
-if [ $# -lt 3 ]; then
-  echo "usage: swap-at-chmod SESSION NAME COMMAND [ARGS...]" >&2
+if [ $# -lt 4 ]; then
+  echo "usage: swap-at-chmod SESSION NAME KIND COMMAND [ARGS...]" >&2
   exit 2
 fi
-S=$1 NAME=$2
-shift 2
+S=$1 NAME=$2 KIND=$3
+shift 3
 driver="$S/swap-at-chmod.py"
 cat > "$driver" <<'PY'
 import gdb
@@ -20,6 +22,7 @@ import os
 
 S = os.environ["SWAP_SESSION"]
 NAME = os.environ.get("SWAP_NAME", "run.json")
+KIND = os.environ.get("SWAP_KIND", "symlink")
 ready = os.path.join(S, "tally", "chmod.ready")
 outside = os.path.join(S, "chmod-outside")
 log = open(os.path.join(S, "swap-at-chmod.log"), "a")
@@ -30,7 +33,7 @@ def mode():
 
 
 for command in ("set pagination off", "set confirm off", "set debuginfod enabled off",
-                "handle SIGURG SIGPIPE SIGCHLD nostop noprint pass", "catch syscall fchmodat", "run"):
+                "handle SIGURG SIGPIPE SIGCHLD nostop noprint pass", "catch syscall fchmodat", "catch syscall 452", "run"):
     gdb.execute(command)
 swapped = False
 entry = True
@@ -42,12 +45,15 @@ while gdb.selected_inferior().pid != 0:
     except gdb.error:
         path = "?"
     log.write("%s path=%r outside=%s\n" % ("entry" if entry else "return", path, mode()))
-    if entry and not swapped and os.path.exists(ready) and (path in ("run.json", "run.lock") or path.startswith("/proc/self/fd/")):
+    if entry and not swapped and os.path.exists(ready) and (path == NAME or path.startswith("/proc/self/fd/")):
         run = open(ready).read().strip()
         os.rename(os.path.join(run, NAME), os.path.join(run, NAME + ".orig"))
-        os.symlink(outside, os.path.join(run, NAME))
+        if KIND == "hardlink":
+            os.link(outside, os.path.join(run, NAME))
+        else:
+            os.symlink(outside, os.path.join(run, NAME))
         swapped = True
-        log.write("swapped %s/%s for a link to %s\n" % (run, NAME, outside))
+        log.write("swapped %s/%s for a %s to %s\n" % (run, NAME, KIND, outside))
     log.flush()
     entry = not entry
     try:
@@ -57,4 +63,4 @@ while gdb.selected_inferior().pid != 0:
 log.write("end swapped=%s outside=%s\n" % (swapped, mode()))
 log.close()
 PY
-SWAP_SESSION="$S" SWAP_NAME="$NAME" exec gdb -q -batch -x "$driver" --args "$@"
+SWAP_SESSION="$S" SWAP_NAME="$NAME" SWAP_KIND="$KIND" exec gdb -q -batch -x "$driver" --args "$@"

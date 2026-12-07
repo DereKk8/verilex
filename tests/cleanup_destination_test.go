@@ -83,7 +83,6 @@ var plants = map[string]struct{ plant, effect string }{
 	"lock-closed":                     {`chmod 000 "$run/run.lock"`, "green"},
 	"record-dir":                      {`rm -f "$run/run.json" && mkdir "$run/run.json"`, "green"},
 	"record-closed-dir":               {`rm -f "$run/run.json" && mkdir -m 000 "$run/run.json"`, "green"},
-	"record-closed-full-dir":          {`rm -f "$run/run.json" && mkdir "$run/run.json" && : > "$run/run.json/x" && chmod 000 "$run/run.json"`, "green"},
 	"lock-closed-dir":                 {`rm -f "$run/run.lock" && mkdir -m 000 "$run/run.lock"`, "green"},
 }
 
@@ -184,6 +183,57 @@ func TestCleanupDestinationPlantedByWord(t *testing.T) {
 				t.Fatal(err, done.stdout, done.stderr)
 			}
 			checked(t, root, done, record, false)
+		})
+	}
+}
+
+// A closed directory a word leaves full at run.json or run.lock is never opened or given its owner
+// access back, because a process could swap a hard link to an outside file in at that name before
+// the chmod. The run then fails as before #178: a closed run.json makes the run inconclusive, and
+// a kept run with either entry cannot be cleaned up until a user opens the directory again.
+// Zero-trust re-check of #178 (S1).
+func TestClosedFullRecordDirectoryIsNotOpened(t *testing.T) {
+	for _, name := range []string{"run.json", "run.lock"} {
+		plant := `rm -f "$run/` + name + `" && mkdir "$run/` + name + `" && : > "$run/` + name + `/x" && chmod 000 "$run/` + name + `"`
+		closed := func(t *testing.T, root string) string {
+			t.Helper()
+			paths, err := filepath.Glob(filepath.Join(filepath.Dir(root), "state", "tally", "runs", "*", name))
+			if err != nil || len(paths) != 1 {
+				t.Fatalf("planted %s: %v %v", name, paths, err)
+			}
+			info, err := os.Lstat(paths[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			equal(t, info.Mode(), os.ModeDir)
+			t.Cleanup(func() { _ = os.Chmod(paths[0], 0o700) })
+			return filepath.Base(filepath.Dir(paths[0]))
+		}
+		t.Run(name+"/run", func(t *testing.T) {
+			root := product(t)
+			unlock(t, root)
+			plantingWord(t, root, plant)
+			done := verilex(t, root, nil, "run", "store-open | store-glanced")
+			closed(t, root)
+			equal(t, stores(t, root), []string{})
+			if name == "run.json" {
+				equal(t, done.code, 2)
+				contains(t, done.stderr, "run.json: permission denied")
+			} else {
+				equal(t, done.code, 0)
+			}
+		})
+		t.Run(name+"/keep-then-cleanup", func(t *testing.T) {
+			root := product(t)
+			unlock(t, root)
+			plantingWord(t, root, plant)
+			verilex(t, root, nil, "run", "--keep", "store-open | store-glanced")
+			run := closed(t, root)
+			done := verilex(t, root, nil, "cleanup", run)
+			equal(t, done.code, 2)
+			contains(t, done.stderr, "verilex: refused: ")
+			closed(t, root)
+			equal(t, len(stores(t, root)), 1)
 		})
 	}
 }

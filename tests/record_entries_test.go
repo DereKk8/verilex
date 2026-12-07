@@ -162,3 +162,31 @@ chmod 000 "$VERILEX_EVIDENCE/stdout"
 	}
 	equal(t, info.Mode().Perm(), os.FileMode(0))
 }
+
+// A word that closes its whole evidence folder (chmod 000) is still recorded, and its evidence is
+// still scanned: the secret beside its report is redacted and named, as on the merge base.
+// Zero-trust re-check zt-178s of #178 (S6).
+func TestClosedWordEvidenceFolder(t *testing.T) {
+	root := product(t)
+	unlock(t, root)
+	addWord(t, root, "store-glanced", `echo "token ghp_`+strings.Repeat("A", 36)+`" > "$VERILEX_EVIDENCE/z-secret.txt"
+echo '{"verdict": "pass", "observation": "fine"}'
+chmod 000 "$VERILEX_EVIDENCE"
+`)
+	done := verilex(t, root, nil, "run", "--json", "store-open | store-glanced")
+	equal(t, done.code, 2)
+	var record runner.Record
+	if err := json.Unmarshal([]byte(done.stdout), &record); err != nil {
+		t.Fatal(err, done.stdout, done.stderr)
+	}
+	if len(record.Words) != 2 || record.Words[1].Word != "store-glanced" {
+		t.Fatalf("store-glanced has no word entry: %+v", record.Words)
+	}
+	glanced := record.Words[1]
+	equal(t, string(glanced.Verdict), "inconclusive")
+	contains(t, glanced.Reason.(string), "secret pattern in evidence z-secret.txt")
+	if err := os.Chmod(glanced.Evidence, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, read(t, filepath.Join(glanced.Evidence, "z-secret.txt")), "token [redacted]\n")
+}

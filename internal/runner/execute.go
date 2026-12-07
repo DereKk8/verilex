@@ -139,9 +139,10 @@ func executeIn(argv []string, evDir *dirFD, env []string, timeout int, stdin str
 		text = fmt.Sprintf("%d\n", *code)
 	}
 	if err = evDir.writeFileNoFollow("exit", []byte(text), 0600); err != nil {
-		// A step may have replaced exit with a link, or removed its evidence directory; leave it
-		// untouched so scan or the replaced-directory check reports it.
-		if errors.Is(err, errLink) || (errors.Is(err, fs.ErrNotExist) && evDir.verify() != nil) {
+		// A step may have replaced exit with a link, closed its evidence directory, or removed
+		// it; leave it untouched so scan or the replaced-directory check reports it. errLink
+		// matches fs.ErrPermission.
+		if errors.Is(err, fs.ErrPermission) || (errors.Is(err, fs.ErrNotExist) && evDir.verify() != nil) {
 			return code, lingering
 		}
 		return nil, err

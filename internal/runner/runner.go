@@ -505,7 +505,9 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 	pathOK := evDir.verify() == nil
 	var written, stdout []byte
 	if code != nil && pathOK {
-		if written, err = evDir.readFileNoFollow("stdout"); err != nil && !errors.Is(err, errLink) {
+		// A link or a log the word closed is not its report; the scan below still runs, so a
+		// closed log is repaired, scanned and its siblings' secrets redacted.
+		if written, err = evDir.readFileNoFollow("stdout"); err != nil && !errors.Is(err, errLink) && !errors.Is(err, fs.ErrPermission) {
 			return WordRecord{}, err
 		}
 	}

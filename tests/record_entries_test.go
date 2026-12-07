@@ -132,3 +132,33 @@ echo '{"verdict": "pass", "observation": "real"}'
 	equal(t, saved.Cleanup, "done")
 	equal(t, len(saved.Known), 1)
 }
+
+// A word that closes its own stdout log (chmod 000) is judged without a report, as before #178,
+// and its evidence is still scanned: the secret beside the log is redacted and named. Zero-trust
+// re-check zt-178r2 of #178 (S3).
+func TestClosedWordStdout(t *testing.T) {
+	root := product(t)
+	unlock(t, root)
+	addWord(t, root, "store-glanced", `echo "token ghp_`+strings.Repeat("A", 36)+`" > "$VERILEX_EVIDENCE/z-secret.txt"
+echo '{"verdict": "pass", "observation": "fine"}'
+chmod 000 "$VERILEX_EVIDENCE/stdout"
+`)
+	done := verilex(t, root, nil, "run", "--json", "store-open | store-glanced")
+	equal(t, done.code, 2)
+	var record runner.Record
+	if err := json.Unmarshal([]byte(done.stdout), &record); err != nil {
+		t.Fatal(err, done.stdout, done.stderr)
+	}
+	if len(record.Words) != 2 || record.Words[1].Word != "store-glanced" {
+		t.Fatalf("store-glanced has no word entry: %+v", record.Words)
+	}
+	glanced := record.Words[1]
+	equal(t, string(glanced.Verdict), "inconclusive")
+	contains(t, glanced.Reason.(string), "secret pattern in evidence z-secret.txt")
+	equal(t, read(t, filepath.Join(glanced.Evidence, "z-secret.txt")), "token [redacted]\n")
+	info, err := os.Stat(filepath.Join(glanced.Evidence, "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, info.Mode().Perm(), os.FileMode(0))
+}

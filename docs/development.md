@@ -8,6 +8,7 @@ go build -o verilex ./cmd/verilex
 
 The Go behavior tests drive the compiled CLI against tally. The sample product and its words
 use Python 3, so tests require `python3` and a POSIX shell. The verilex core does not require Python.
+The tests build the CLI with the `verilexfaults` tag, whose only effect is that `VERILEX_FAULT_SAVE=<run directory>` fails every record save there, as a full disk would; a build without the tag has no such variable.
 The launcher's tests (`cd agent && go test ./...`) run each brain in the [sandbox](sandbox.md), so they
 also need `bwrap` on Linux or `sandbox-exec` on macOS.
 

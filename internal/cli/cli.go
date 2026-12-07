@@ -203,7 +203,7 @@ func Main(argv []string, out, stderr io.Writer) int {
 		return refuse(refused.Err)
 	}
 	if len(args.changed) > 0 {
-		if err = coverChain(project, args.operand, steps, &record, args.changed); err != nil {
+		if err = coverChain(project, args.operand, steps, &record, args.changed, runErr == nil); err != nil {
 			return refuse(err)
 		}
 	}
@@ -485,12 +485,12 @@ var flagHelp = map[string]string{
 }
 
 func cleanup(project dictionary.Project, id string, out io.Writer, refuse func(error) int) int {
-	record, release, err := runner.Claim(project, id)
+	held, err := runner.Claim(project, id)
 	if err != nil {
 		return refuse(err)
 	}
-	defer release()
-	dir := filepath.Join(runner.RunsDir(project), id)
+	defer held.Release()
+	record := &held.Record
 	if record.Cleanup == "done" {
 		fmt.Fprintf(out, "verilex: %s was already cleaned up\n", id)
 		return 0
@@ -503,7 +503,7 @@ func cleanup(project dictionary.Project, id string, out io.Writer, refuse func(e
 		return 0
 	}
 	before := record.Verdict
-	if err = runner.Cleanup(project, &record, dir); err != nil {
+	if err = held.Cleanup(project); err != nil {
 		return refuse(err)
 	}
 	// Tearing the instance down can show that the run's evidence is not to be trusted, such as a

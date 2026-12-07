@@ -3,8 +3,11 @@ package runner
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
 	"github.com/DereKk8/verilex/internal/ledger"
@@ -105,11 +108,12 @@ func Decide(project dictionary.Project, steps []dictionary.Step, opts Options) (
 
 // Kept loads a run whose instance is still alive, so another run may continue it.
 func Kept(project dictionary.Project, id string) (*Record, error) {
-	record, release, err := hold(project, id, shared)
+	record, dir, release, err := hold(project, id, shared)
 	if err != nil {
 		return nil, err
 	}
 	release()
+	dir.close()
 	switch {
 	case record.Cleanup == "continued":
 		return nil, fmt.Errorf("%s was continued by %s; continue that run instead", id, record.ContinuedBy)
@@ -128,52 +132,122 @@ func Kept(project dictionary.Project, id string) (*Record, error) {
 	return &record, nil
 }
 
+// Held is a recorded run locked for this process through the directory handle opened once by Claim.
+type Held struct {
+	Record  Record
+	dir     *dirFD
+	release func()
+}
+
+// Release drops the lock and closes the run directory handle.
+func (h *Held) Release() {
+	if h == nil {
+		return
+	}
+	if h.release != nil {
+		h.release()
+		h.release = nil
+	}
+	if h.dir != nil {
+		h.dir.close()
+		h.dir = nil
+	}
+}
+
+// Cleanup tears down the instance the held run kept or left behind through its opened handle.
+// A kept run's passes enter the ledger only here, and only when tearing the instance down leaves
+// the run's verdict standing.
+func (h *Held) Cleanup(project dictionary.Project) error {
+	return cleanupAndRecord(project, &h.Record, h.dir)
+}
+
 // Claim takes hold of a recorded run, so that this process alone may act on its instance: tear
 // it down or take it over. It refuses while the run's own process lives, and while another
 // command tears its instance down. A run whose process died holds nothing, so its instance can
-// still be torn down. release lets go.
-func Claim(project dictionary.Project, id string) (record Record, release func(), err error) {
-	return hold(project, id, exclusive)
+// still be torn down. Call Release to let go.
+func Claim(project dictionary.Project, id string) (*Held, error) {
+	record, dir, release, err := hold(project, id, exclusive)
+	if err != nil {
+		return nil, err
+	}
+	return &Held{Record: record, dir: dir, release: release}, nil
 }
 
 // Running reports whether a recorded run's process still lives.
 func Running(project dictionary.Project, id string) bool {
-	return locked(filepath.Join(RunsDir(project), id, "run.lock"))
+	if !validName(id) {
+		return false
+	}
+	runsDir, err := openDir(RunsDir(project))
+	if err != nil {
+		return false
+	}
+	defer runsDir.close()
+	runDir, err := runsDir.openSubdir(id)
+	if err != nil {
+		return false
+	}
+	defer runDir.close()
+	return lockedIn(runDir, "run.lock")
 }
 
 // holdWait is how long a command waits for another that holds a finished run only briefly:
 // one reading it, or one taking its instance over.
 const holdWait = 500 * time.Millisecond
 
-// hold locks a recorded run in mode and reads its record under the lock. A run that is still
-// going is refused at once; another holder is waited for up to holdWait, so commands that only
-// read a run never refuse one another.
-func hold(project dictionary.Project, id string, mode int) (record Record, release func(), err error) {
-	dir := filepath.Join(RunsDir(project), id)
-	info, err := inDirectory(dir, "run.json")
-	if id == "" || filepath.Base(id) != id || id == "." || id == ".." || err != nil || info.IsDir() {
-		return record, nil, fmt.Errorf("%s is not a run of %s", id, project.Name)
+// hold opens a recorded run's directory without following links, locks it in mode and reads its
+// record under the lock. A run that is still going is refused at once; another holder is waited
+// for up to holdWait, so commands that only read a run never refuse one another.
+func hold(project dictionary.Project, id string, mode int) (record Record, runDir *dirFD, release func(), err error) {
+	if !validName(id) {
+		return record, nil, nil, fmt.Errorf("%s is not a run of %s", id, project.Name)
+	}
+	runsDir, err := openDir(RunsDir(project))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return record, nil, nil, fmt.Errorf("%s is not a run of %s", id, project.Name)
+		}
+		return record, nil, nil, err
+	}
+	runDir, err = runsDir.openSubdir(id)
+	if errors.Is(err, errLink) {
+		// A process outside the run replaced the run directory with a link after the run ended.
+		// Reading a record through it could name another instance, so verilex refuses, and says how
+		// to get the instance torn down.
+		if st, lstatErr := runsDir.lstat(id); lstatErr == nil && uint32(st.Mode)&unix.S_IFMT == unix.S_IFLNK {
+			runsDir.close()
+			return record, nil, nil, fmt.Errorf("%s: run directory %s is a link, and verilex does not follow it; move the real directory back to tear its instance down", id, filepath.Join(runsDir.path, id))
+		}
+	}
+	runsDir.close()
+	if err != nil || !runDir.hasRegularFile("run.json") {
+		runDir.close()
+		return record, nil, nil, fmt.Errorf("%s is not a run of %s", id, project.Name)
 	}
 	for deadline := time.Now().Add(holdWait); ; time.Sleep(10 * time.Millisecond) {
-		release, err = tryLock(filepath.Join(dir, "run.lock"), mode)
+		release, err = tryLockIn(runDir, "run.lock", mode)
 		if !errors.Is(err, errBusy) {
 			break
 		}
-		if current, readErr := ReadRecord(filepath.Join(dir, "run.json")); readErr == nil && current.Cleanup == "pending" {
-			return record, nil, fmt.Errorf("%s is still running and owns its instance; wait until it finishes", id)
+		if current, readErr := readRecordIn(runDir, "run.json"); readErr == nil && current.Cleanup == "pending" {
+			runDir.close()
+			return record, nil, nil, fmt.Errorf("%s is still running and owns its instance; wait until it finishes", id)
 		}
 		if time.Now().After(deadline) {
-			return record, nil, fmt.Errorf("%s's instance is in use by another verilex command; try again once it finishes", id)
+			runDir.close()
+			return record, nil, nil, fmt.Errorf("%s's instance is in use by another verilex command; try again once it finishes", id)
 		}
 	}
 	if err != nil {
-		return record, nil, err
+		runDir.close()
+		return record, nil, nil, err
 	}
-	if record, err = ReadRecord(filepath.Join(dir, "run.json")); err != nil {
+	if record, err = readRecordIn(runDir, "run.json"); err != nil {
 		release()
-		return record, nil, err
+		runDir.close()
+		return record, nil, nil, err
 	}
-	return record, release, nil
+	return record, runDir, release, nil
 }
 
 // live returns the words a run drove itself, leaving out results it reused.

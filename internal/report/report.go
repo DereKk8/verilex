@@ -60,19 +60,23 @@ func Human(record runner.Record, out io.Writer) {
 	frame("launch")
 	frame("refresh")
 	frame("doctor")
-	claimed := false
 	if len(record.Claims) > 0 {
 		// A step that only provided a state is no claim's verdict, but its failure is a failure.
 		for _, word := range record.Words {
 			if word.ProvidesOnly && word.Verdict != verdict.Green {
-				step(word.Verdict, strings.Join(append([]string{word.Word}, word.Args...), " ")+" (only provides a state)", Got(word), word.Evidence)
+				label := strings.Join(append([]string{word.Word}, word.Args...), " ")
+				labels = append(labels, label)
+				step(word.Verdict, label+" (only provides a state)", Got(word), word.Evidence)
 			}
 		}
 		for _, claim := range record.Claims {
 			if claim.Verdict == verdict.Green {
 				continue
 			}
-			claimed = true
+			if claim.Step != "" {
+				labels = append(labels, claim.Step)
+			}
+			labels = append(labels, "selected claim")
 			step(claim.Verdict, claim.Claim, claim.Got, claim.Evidence)
 			if claim.Expected != "" {
 				fmt.Fprintf(out, "    expected: %s\n    got: %s\n", claim.Expected, claim.Got)
@@ -100,7 +104,7 @@ func Human(record runner.Record, out io.Writer) {
 	Gaps(record.Gaps, out)
 	frame("doctor-after-failure")
 	frame("cleanup")
-	if v != verdict.Green && !claimed && record.Reason != nil && *record.Reason != "" && !explained(*record.Reason, labels) {
+	if v != verdict.Green && record.Reason != nil && *record.Reason != "" && !explained(*record.Reason, labels) {
 		fmt.Fprintf(out, "  cause: %s\n", OneLine(*record.Reason))
 	}
 	if record.Cleanup == "kept" {

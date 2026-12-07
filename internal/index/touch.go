@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
 	"github.com/DereKk8/verilex/internal/featuremap"
@@ -312,10 +313,7 @@ func relativeUnmapped(root string, unmapped []string) string {
 	var paths []string
 	for _, item := range unmapped {
 		if kind, value := classifyChange(item); kind == "path" && !filepath.IsAbs(value) {
-			if item == "" || strings.ContainsFunc(item, unicode.IsControl) {
-				item = strconv.Quote(item)
-			}
-			paths = append(paths, item)
+			paths = append(paths, shown(item))
 		}
 	}
 	if len(paths) == 0 {
@@ -325,9 +323,18 @@ func relativeUnmapped(root string, unmapped []string) string {
 	if len(paths) > 1 {
 		verb = "map"
 	}
-	named := strings.Join(paths, ", ")
+	named := strings.Join(paths[:min(len(paths), 3)], ", ")
 	if len(paths) > 3 {
-		named = fmt.Sprintf("%s and %d more", strings.Join(paths[:3], ", "), len(paths)-3)
+		named = fmt.Sprintf("%s and %d more", named, len(paths)-3)
 	}
-	return " (" + named + " " + verb + " to nothing; relative --changed paths are read from the project root " + root + ")"
+	return " (" + named + " " + verb + " to nothing; relative --changed paths are read from the project root " + shown(root) + ")"
+}
+
+// shown quotes a path that is empty, is not UTF-8, or holds a character that is not printable,
+// such as a control character or a Unicode line separator, so no path prints a line of its own.
+func shown(path string) string {
+	if path == "" || !utf8.ValidString(path) || strings.ContainsFunc(path, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return strconv.Quote(path)
+	}
+	return path
 }

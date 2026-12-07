@@ -248,6 +248,19 @@ func TestUntrackedPermissionBitsKeepDigestsAndSkip(t *testing.T) {
 	}
 }
 
+// failSyscall builds tests/testdata/failsyscall into base, once per base.
+func failSyscall(t *testing.T, base string) {
+	t.Helper()
+	out := filepath.Join(base, "failsyscall")
+	if _, err := os.Stat(out); err == nil {
+		return
+	}
+	build := exec.Command("go", "build", "-o", out, "./testdata/failsyscall")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the seccomp wrapper: %v\n%s", err, output)
+	}
+}
+
 // mapRootUser skips the test unless unshare --map-root-user can run as uid 0 in a user
 // namespace, as a container's root does. The Linux CI runner allows it, so a failed probe
 // fails the test there instead of skipping.
@@ -348,9 +361,12 @@ type nsIdentity struct {
 	// effectiveOnly sets only the effective user and group, so the real identity stays root, as
 	// under a set-user-ID wrapper.
 	effectiveOnly bool
-	// dacOverride gives the identity an inherited and ambient CAP_DAC_OVERRIDE, as a launcher or
-	// container may, so it can execute a file with any execute bit set.
-	dacOverride bool
+	// capability gives the identity this inherited and ambient capability, such as dac_override,
+	// as a launcher or container may. CAP_DAC_OVERRIDE executes a file with any execute bit set.
+	capability string
+	// failCall runs verilex under tests/testdata/failsyscall, which fails this system call with
+	// ENOSYS, as Linux before 5.8 does for faccessat2 or a launcher's seccomp filter does.
+	failCall string
 }
 
 // runAsIdentity runs the copied verilex binary inside a subordinate user namespace as id.
@@ -358,26 +374,31 @@ type nsIdentity struct {
 // matrix in internal/fingerprint/fingerprint_test.go.
 func runAsIdentity(t *testing.T, base string, id nsIdentity, args ...string) output {
 	t.Helper()
-	bin := filepath.Join(base, "verilex")
+	bin := []string{filepath.Join(base, "verilex")}
+	if id.failCall != "" {
+		bin = append([]string{filepath.Join(base, "failsyscall"), id.failCall}, bin...)
+	}
 	nsArgs := []string{"--map-auto", "--map-root-user"}
 	switch {
 	case id.uid == 0 && id.gid == 0:
-		nsArgs = append(nsArgs, bin)
+		nsArgs = append(nsArgs, bin...)
 	case id.effectiveOnly:
 		nsArgs = append(nsArgs, "setpriv",
 			fmt.Sprintf("--euid=%d", id.uid),
 			fmt.Sprintf("--egid=%d", id.gid),
 			fmt.Sprintf("--groups=%d", id.gid),
-			"--", bin)
+			"--")
+		nsArgs = append(nsArgs, bin...)
 	default:
 		nsArgs = append(nsArgs, "setpriv",
 			fmt.Sprintf("--reuid=%d", id.uid),
 			fmt.Sprintf("--regid=%d", id.gid),
 			fmt.Sprintf("--groups=%d", id.gid))
-		if id.dacOverride {
-			nsArgs = append(nsArgs, "--inh-caps=+dac_override", "--ambient-caps=+dac_override")
+		if id.capability != "" {
+			nsArgs = append(nsArgs, "--inh-caps=+"+id.capability, "--ambient-caps=+"+id.capability)
 		}
-		nsArgs = append(nsArgs, "--", bin)
+		nsArgs = append(nsArgs, "--")
+		nsArgs = append(nsArgs, bin...)
 	}
 	nsArgs = append(nsArgs, args...)
 	cmd := exec.Command("unshare", nsArgs...)
@@ -678,7 +699,7 @@ func TestExecuteBitChangesAcrossIdentitiesNeverReuseGreen(t *testing.T) {
 	// ambient CAP_DAC_OVERRIDE must not be reused by the same user without it. bin/tally is root's
 	// at 0744: the owner identity can execute it only with the capability. Issue #172.
 	t.Run("capability lost by the same user", func(t *testing.T) {
-		capable := nsIdentity{name: "owner with CAP_DAC_OVERRIDE", uid: 1001, gid: 1500, dacOverride: true}
+		capable := nsIdentity{name: "owner with CAP_DAC_OVERRIDE", uid: 1001, gid: 1500, capability: "dac_override"}
 		nsExec(t, "rm", "-rf", filepath.Join(base, "state", "tally", "ledger"))
 		nsExec(t, "chown", "0:0", tallyBin)
 		t.Cleanup(func() { nsExec(t, "chown", "1001:1500", tallyBin) })
@@ -697,6 +718,72 @@ func TestExecuteBitChangesAcrossIdentitiesNeverReuseGreen(t *testing.T) {
 		equal(t, run.code, 2)
 		contains(t, run.stdout, "inconclusive:")
 		openShared()
+	})
+
+	// Without faccessat2, access(2) is the only check, and it drops capabilities for a caller
+	// that is not root. So a capable call must refuse rather than record a green that the same
+	// user without the capability would reuse. Issue #184 (S1).
+	t.Run("capability lost without faccessat2", func(t *testing.T) {
+		failSyscall(t, base)
+		capable := nsIdentity{name: "owner with CAP_DAC_OVERRIDE, no faccessat2", uid: 1001, gid: 1500, capability: "dac_override", failCall: "faccessat2"}
+		plain := nsIdentity{name: "owner, no faccessat2", uid: 1001, gid: 1500, failCall: "faccessat2"}
+		nsExec(t, "rm", "-rf", filepath.Join(base, "state", "tally", "ledger"))
+		nsExec(t, "chown", "0:0", tallyBin)
+		t.Cleanup(func() { nsExec(t, "chown", "1001:1500", tallyBin) })
+		setMode(tallyBin, 0o744)
+		openShared()
+
+		refused := runAsIdentity(t, base, capable, "run", chain)
+		equal(t, refused.code, 2)
+		contains(t, refused.stderr, "faccessat2 is unavailable")
+		openShared()
+		equal(t, runAsIdentity(t, base, plain, "plan", chain).stdout,
+			"plan: skip 0, run 3; store-open: no green result on record\n")
+		run := runAsIdentity(t, base, plain, "run", chain)
+		equal(t, run.code, 2)
+		contains(t, run.stdout, "inconclusive:")
+		openShared()
+
+		// A capability that cannot change exec access, such as CAP_NET_BIND_SERVICE, leaves
+		// access(2) exact, so verilex still answers. Issue #192 (D2).
+		setMode(tallyBin, 0o755)
+		bind := nsIdentity{name: "owner with CAP_NET_BIND_SERVICE, no faccessat2", uid: 1001, gid: 1500, capability: "net_bind_service", failCall: "faccessat2"}
+		got := runAsIdentity(t, base, bind, "run", chain)
+		if strings.Contains(got.stderr, "refused") {
+			t.Fatalf("the owner with CAP_NET_BIND_SERVICE is refused: %s", got.stderr)
+		}
+		equal(t, got.code, 0)
+		contains(t, got.stdout, "green: 3 green")
+		openShared()
+		if plan := runAsIdentity(t, base, bind, "plan", chain).stdout; !strings.HasPrefix(plan, "plan: skip 3, run 0\n") {
+			t.Fatalf("the owner with CAP_NET_BIND_SERVICE does not reuse its own green: %q", plan)
+		}
+	})
+
+	// A root launcher's seccomp filter may refuse statfs without setting no_new_privs, so verilex
+	// cannot tell whether exec applies a set-ID bit: the checkout may have become nosuid since a
+	// green, with owner, group, mode and bytes unchanged. So a set-ID input has no stamp while the
+	// check fails, and its chain runs live every time, before and after a chgrp. Zero-trust
+	// checks of #189 (D1) and #192 (S1).
+	t.Run("set-group-ID input without statfs", func(t *testing.T) {
+		failSyscall(t, base)
+		blind := nsIdentity{name: "root, no statfs", failCall: "statfs"}
+		nsExec(t, "rm", "-rf", filepath.Join(base, "state", "tally", "ledger"))
+		nsExec(t, "chown", "0:1500", tallyBin)
+		t.Cleanup(func() { nsExec(t, "chown", "1001:1500", tallyBin); setMode(tallyBin, 0o775) })
+		nsExec(t, "chmod", "2755", tallyBin)
+		openShared()
+		live := "plan: skip 0, run 3; store-open: input bin/tally: cannot tell whether exec applies the set-ID bits of " + tallyBin + "\n"
+		for range 2 {
+			got := runAsIdentity(t, base, blind, "run", chain)
+			equal(t, got.code, 0)
+			contains(t, got.stdout, "green: 3 green;")
+			openShared()
+			equal(t, runAsIdentity(t, base, blind, "plan", chain).stdout, live)
+		}
+		nsExec(t, "chown", "0:1600", tallyBin)
+		nsExec(t, "chmod", "2755", tallyBin)
+		equal(t, runAsIdentity(t, base, blind, "plan", chain).stdout, live)
 	})
 
 	// Shared binding (frame/refresh): removing group execute changes the group member's frame stamp.
@@ -734,30 +821,42 @@ func TestSetIDFileThatChangesGroupNeverReusesGreen(t *testing.T) {
 		}
 		t.Skipf("the test user is in no second group (%v)", groups)
 	}
-	root := admittedSkippingCheckout(t)
-	run := filepath.Join(root, ".verilex", "words", "item-stored", "run")
-	setgid := os.FileMode(0o755) | os.ModeSetgid
-	if err := os.Chmod(run, setgid); err != nil {
-		t.Fatal(err)
-	}
-	admitted(t, root, "item-stored")
-	used(t, root, chain)
-	if plan := verilex(t, root, nil, "plan", chain).stdout; !strings.HasPrefix(plan, "plan: skip 3, run 0\n") {
-		t.Fatalf("plan before the group change: %q", plan)
-	}
+	// 2745 has no group execute: Linux then ignores the set-group-ID bit, macOS applies it, so the
+	// stamp records the group either way. Issue #192 (S3).
+	for _, perm := range []os.FileMode{0o755, 0o745} {
+		t.Run(fmt.Sprintf("%04o", perm|0o2000), func(t *testing.T) {
+			root := admittedSkippingCheckout(t)
+			run := filepath.Join(root, ".verilex", "words", "item-stored", "run")
+			if dictionary.SetIDExec(run) != "honoured" {
+				if os.Getenv("GITHUB_ACTIONS") == "true" {
+					t.Fatalf("set-ID bits are ignored for %s on the CI runner", run)
+				}
+				t.Skipf("set-ID bits are ignored for %s here (no_new_privs or a nosuid mount)", run)
+			}
+			setgid := perm | os.ModeSetgid
+			if err := os.Chmod(run, setgid); err != nil {
+				t.Fatal(err)
+			}
+			admitted(t, root, "item-stored")
+			used(t, root, chain)
+			if plan := verilex(t, root, nil, "plan", chain).stdout; !strings.HasPrefix(plan, "plan: skip 3, run 0\n") {
+				t.Fatalf("plan before the group change: %q", plan)
+			}
 
-	if err := os.Chown(run, -1, groups[other]); err != nil {
-		t.Fatal(err)
+			if err := os.Chown(run, -1, groups[other]); err != nil {
+				t.Fatal(err)
+			}
+			// chown clears the set-group-ID bit; an ownership repair restores the mode.
+			if err := os.Chmod(run, setgid); err != nil {
+				t.Fatal(err)
+			}
+			if info, err := os.Stat(run); err != nil || info.Mode() != setgid {
+				t.Fatalf("%s is not at %v after the group change: %v %v", run, setgid, info.Mode(), err)
+			}
+			equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (3 admitted)\n")
+			equal(t, verilex(t, root, nil, "plan", chain).stdout, "plan: skip 0, run 3; item-stored apple: word changed\n")
+		})
 	}
-	// chown clears the set-group-ID bit; an ownership repair restores the mode.
-	if err := os.Chmod(run, setgid); err != nil {
-		t.Fatal(err)
-	}
-	if info, err := os.Stat(run); err != nil || info.Mode() != setgid {
-		t.Fatalf("%s is not at %v after the group change: %v %v", run, setgid, info.Mode(), err)
-	}
-	equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (3 admitted)\n")
-	equal(t, verilex(t, root, nil, "plan", chain).stdout, "plan: skip 0, run 3; item-stored apple: word changed\n")
 }
 
 // Removing the owner execute bit from a file git recorded as executable changes the

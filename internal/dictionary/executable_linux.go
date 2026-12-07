@@ -18,6 +18,22 @@ func effectiveExecutable(path string) (ok, exact bool) {
 	return err == nil, true
 }
 
+// accessSeesCapabilities reports whether access(2) counts this process's capabilities as exec
+// does: access(2) clears them for a caller other than root and uses the permitted set for root.
+func accessSeesCapabilities() bool {
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var data [2]unix.CapUserData
+	if err := unix.Capget(&hdr, &data[0]); err != nil {
+		return false
+	}
+	// Only CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH change whether exec may open a file.
+	const dac = 1<<unix.CAP_DAC_OVERRIDE | 1<<unix.CAP_DAC_READ_SEARCH
+	if unix.Geteuid() == 0 {
+		return data[0].Effective&dac == data[0].Permitted&dac
+	}
+	return data[0].Effective&dac == 0
+}
+
 func unknownEffective(path string) error {
 	return fmt.Errorf("cannot check whether the effective user can execute %s: faccessat2 is unavailable", path)
 }

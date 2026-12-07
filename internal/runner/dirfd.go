@@ -180,7 +180,13 @@ func walkDir(path string, create bool, perm uint32) (*dirFD, error) {
 		name := parts[0]
 		parts = parts[1:]
 		nextPath := filepath.Join(curPath, name)
-		next, err := openatRaw(cur, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		// An ancestor is only passed through, so it needs search permission alone, as with a
+		// path lookup; the final directory is opened for reading.
+		flags := walkFlags
+		if len(parts) == 0 {
+			flags = unix.O_RDONLY
+		}
+		next, err := openatRaw(cur, name, flags|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err == nil {
 			_ = unix.Close(cur)
 			cur, curPath = next, nextPath
@@ -191,7 +197,7 @@ func walkDir(path string, create bool, perm uint32) (*dirFD, error) {
 				_ = unix.Close(cur)
 				return nil, &fs.PathError{Op: "mkdir", Path: nextPath, Err: mkErr}
 			}
-			next, err = openatRaw(cur, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			next, err = openatRaw(cur, name, flags|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 			if err == nil {
 				_ = unix.Close(cur)
 				cur, curPath = next, nextPath

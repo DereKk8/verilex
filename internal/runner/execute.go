@@ -187,7 +187,8 @@ func tryLockIn(dir *dirFD, name string, mode int) (func(), error) {
 			}
 		} else if err == nil && st.Mode&0o600 != 0o600 {
 			var held unix.Stat_t
-			if fstatRaw(int(f.Fd()), &held) == nil && held.Dev == st.Dev && held.Ino == st.Ino {
+			// A run.lock with another name may be a hard link to an outside file: leave its mode.
+			if fstatRaw(int(f.Fd()), &held) == nil && held.Dev == st.Dev && held.Ino == st.Ino && held.Nlink == 1 {
 				_ = fchmodRaw(int(f.Fd()), uint32(held.Mode)&0o7777|0o600)
 			}
 		}

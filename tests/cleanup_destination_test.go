@@ -320,3 +320,26 @@ exec "$(dirname "$0")/run.py" "$@"
 	equal(t, done.code, 2)
 	contains(t, done.stdout, "frame-cleanup was replaced or blocked")
 }
+
+// verilex cleanup never changes the mode of a file a word hard-linked at its kept run's
+// run.lock: only a lock file with one name is given its owner's read and write back.
+// Zero-trust re-check zt-178s of #178 (S4).
+func TestCleanupLeavesHardLinkedLockTarget(t *testing.T) {
+	root := product(t)
+	unlock(t, root)
+	outside := t.TempDir()
+	target := filepath.Join(outside, "f")
+	if err := os.WriteFile(target, []byte("private\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	plantingWord(t, root, `ln -f "$OUTSIDE/f" "$run/run.lock"`)
+	record := keptRecord(t, verilex(t, root, map[string]string{"OUTSIDE": outside}, "run", "--json", "--keep", "store-open | store-glanced"))
+	done := verilex(t, root, nil, "cleanup", record.Run)
+	equal(t, done.code, 0)
+	equal(t, len(stores(t, root)), 0)
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, info.Mode().Perm(), os.FileMode(0o400))
+}

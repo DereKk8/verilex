@@ -27,6 +27,15 @@ func (linkErr) Unwrap() error { return fs.ErrPermission }
 
 var errLink error = linkErr{}
 
+// linkOnPathErr names a user-owned link walkDir found on the state path. It matches errLink and
+// fs.ErrPermission, so callers treat it as every other refused link.
+type linkOnPathErr struct{ path string }
+
+func (e linkOnPathErr) Error() string {
+	return e.path + " is a link, and verilex does not follow links on its state path; set VERILEX_HOME to the real folder"
+}
+func (linkOnPathErr) Unwrap() error { return errLink }
+
 // maxSystemLinkHops bounds OS-owned ancestor symlink resolution (such as /var -> private/var on macOS).
 const maxSystemLinkHops = 8
 
@@ -225,7 +234,12 @@ func walkDir(path string, create bool, perm uint32) (*dirFD, error) {
 					continue
 				}
 			}
+			var lst unix.Stat_t
+			isLink := fstatatRaw(cur, name, &lst, unix.AT_SYMLINK_NOFOLLOW) == nil && uint32(lst.Mode)&unix.S_IFMT == unix.S_IFLNK
 			_ = unix.Close(cur)
+			if isLink {
+				return nil, linkOnPathErr{path: nextPath}
+			}
 			return nil, &fs.PathError{Op: "open", Path: nextPath, Err: errLink}
 		}
 		_ = unix.Close(cur)

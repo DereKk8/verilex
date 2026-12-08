@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -16,9 +17,6 @@ import (
 )
 
 const noFchmodat2Env = "VERILEX_TEST_NO_FCHMODAT2"
-
-// sysFchmodat2 is the fchmodat2 syscall number, the same on every Linux architecture.
-const sysFchmodat2 = 452
 
 // blockFchmodat2 makes fchmodat2 fail with ENOSYS in every thread of this process, as on a
 // kernel older than Linux 6.6.
@@ -29,7 +27,7 @@ func blockFchmodat2() error {
 	}
 	filter := []unix.SockFilter{
 		{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: 0},
-		{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jt: 0, Jf: 1, K: sysFchmodat2},
+		{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jt: 0, Jf: 1, K: unix.SYS_FCHMODAT2},
 		{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ERRNO | uint32(unix.ENOSYS)},
 		{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW},
 	}
@@ -55,13 +53,19 @@ func TestChmodWithoutFchmodat2(t *testing.T) {
 	if os.Getenv(noFchmodat2Env) == "" {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestChmodWithoutFchmodat2$", "-test.count=1", "-test.v")
 		cmd.Env = append(os.Environ(), noFchmodat2Env+"=1")
-		if out, err := cmd.CombinedOutput(); err != nil {
+		out, err := cmd.CombinedOutput()
+		if err != nil {
 			t.Fatalf("checks without fchmodat2 failed: %v\n%s", err, out)
+		}
+		if strings.Contains(string(out), "--- SKIP: TestChmodWithoutFchmodat2") {
+			t.Skipf("the child process could not block fchmodat2:\n%s", out)
 		}
 		return
 	}
+	// Without seccomp (a kernel built without it, or a sandbox that refuses a filter) the
+	// fallback cannot be forced, so there is nothing to check here.
 	if err := blockFchmodat2(); err != nil {
-		t.Fatalf("block fchmodat2: %v", err)
+		t.Skipf("seccomp is unavailable, so fchmodat2 cannot be blocked: %v", err)
 	}
 
 	setup := func(t *testing.T) (*dirFD, string, string) {

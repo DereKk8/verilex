@@ -12,6 +12,7 @@ filter=$(cat <<'PY'
 import ctypes
 import errno
 import os
+import platform
 import sys
 
 PR_SET_NO_NEW_PRIVS = 38
@@ -19,7 +20,9 @@ PR_SET_SECCOMP = 22
 SECCOMP_MODE_FILTER = 2
 SECCOMP_RET_ALLOW = 0x7FFF0000
 SECCOMP_RET_ERRNO = 0x00050000
-SYS_FCHMODAT2 = 452  # the same number on every Linux architecture
+# The fchmodat2 number: 4452 on 32-bit MIPS (o32), 5452 on 64-bit MIPS (n64), 452 elsewhere.
+MACHINE = platform.machine()
+SYS_FCHMODAT2 = 5452 if MACHINE.startswith("mips64") else 4452 if MACHINE.startswith("mips") else 452
 
 
 class SockFilter(ctypes.Structure):

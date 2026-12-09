@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -58,7 +59,18 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	// PATH holds only the stand-ins and the tools they run, so a CLI the host has installed, such as
+	// grok in /usr/bin, never shows up as installed.
+	for _, tool := range []string{"sh", "cat"} {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
 	t.Setenv("FAKE_LOG", log)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ANTHROPIC_API_KEY", "sk-should-not-reach-the-plan")

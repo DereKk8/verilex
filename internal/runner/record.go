@@ -285,6 +285,12 @@ func readRecordIn(dir *dirFD, name string) (Record, error) {
 	return record, nil
 }
 
+// linkedRunDir refuses a run directory that is a link, by the run's name: verilex does not read a
+// record through it, which could name another instance.
+func linkedRunDir(id, path string) error {
+	return fmt.Errorf("%s: run directory %s is a link, and verilex does not follow it; move the real directory back to tear its instance down", id, path)
+}
+
 func LoadRuns(project dictionary.Project) ([]Record, error) {
 	runsDir, err := openDir(RunsDir(project))
 	if err != nil {
@@ -310,7 +316,7 @@ func LoadRuns(project dictionary.Project) ([]Record, error) {
 		}
 		kind := uint32(st.Mode) & unix.S_IFMT
 		if kind == unix.S_IFLNK {
-			return nil, &fs.PathError{Op: "open", Path: filepath.Join(runsDir.path, name), Err: errLink}
+			return nil, linkedRunDir(name, filepath.Join(runsDir.path, name))
 		}
 		if kind != unix.S_IFDIR {
 			continue

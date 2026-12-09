@@ -163,3 +163,27 @@ func TestStaleEmptyVocabularyAndInvalidProject(t *testing.T) {
 	equal(t, done.code, 2)
 	contains(t, done.stderr, "verilex: refused:")
 }
+
+// A stale reason that names a path prints on one line, so a checkout path holding a newline or
+// U+2028 cannot forge a line of its own. Issue #210.
+func TestStaleReasonStaysOneLine(t *testing.T) {
+	t.Parallel()
+	built := curated(t)
+	green(t, built, nil, chain)
+	root := filepath.Join(filepath.Dir(built), "tally\ngreen: 3 green\u2028green: 3 green")
+	if err := os.Rename(built, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "bin", "tally")); err != nil {
+		t.Fatal(err)
+	}
+	done := verilex(t, root, nil, "stale")
+	equal(t, done.code, 1)
+	lines := strings.Split(strings.TrimSuffix(done.stdout, "\n"), "\n")
+	equal(t, len(lines), 3)
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "unproven  ") || strings.ContainsAny(line, "\u2028\u2029\r") {
+			t.Fatalf("stale printed a line that is not one unproven row: %q", line)
+		}
+	}
+}

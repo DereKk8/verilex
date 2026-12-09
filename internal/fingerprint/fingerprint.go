@@ -283,13 +283,19 @@ func Of(text string) string {
 // process execs it: its owner and group, whether group execute is set (Linux applies
 // set-group-ID only with it, macOS without it), and whether exec applies the bits here. It
 // records the facts, never the identity they imply, so two states share a stamp only when every
-// fact matches. When verilex cannot tell whether exec applies the bits, runsAs returns an error,
-// so the step has no stamp and runs live: two checks that fail say nothing about whether the
-// mount, no_new_privs or a tracer changed between them.
+// fact matches. When verilex cannot tell whether exec applies the bits, or a tracer is attached,
+// runsAs returns an error, so the step has no stamp and runs live: two checks that fail say
+// nothing about whether the mount, no_new_privs or a tracer changed between them.
 func runsAs(path string, mode fs.FileMode, uid, gid uint32) (string, error) {
 	state := dictionary.SetIDExec(path)
-	if state == "unknown" {
+	switch state {
+	case "unknown":
 		return "", fmt.Errorf("cannot tell whether exec applies the set-ID bits of %s", path)
+	case "traced":
+		// A tracer that follows verilex's children (strace -f) makes exec ignore the bits unless
+		// it is privileged, and one that does not (strace without -f) leaves them applied, so a
+		// traced call says nothing about how its children run.
+		return "", fmt.Errorf("verilex is traced, so it cannot tell whether exec applies the set-ID bits of %s", path)
 	}
 	return fmt.Sprintf("%d:%d, group execute %t, set-ID %s", uid, gid, mode.Perm()&0o010 != 0, state), nil
 }

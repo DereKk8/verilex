@@ -6,6 +6,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
 	"github.com/DereKk8/verilex/internal/runner"
@@ -222,9 +223,11 @@ func explained(reason string, labels []string) bool {
 	return false
 }
 
-// OneLine writes a cause on one line, cut to a length a terminal line can hold.
+// OneLine writes a cause on one line, cut to a length a terminal line can hold. Every run of
+// spaces and control characters becomes one space, so no line separator a reader splits on
+// (a newline, U+2028, NEL, or U+001C to U+001E for splitlines()) survives.
 func OneLine(text string) string {
-	text = strings.Join(strings.Fields(text), " ")
+	text = strings.Join(strings.FieldsFunc(text, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
 	if runes := []rune(text); len(runes) > maxCause {
 		text = string(runes[:maxCause-1]) + "…"
 	}

@@ -3,6 +3,7 @@ package tests
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -164,26 +165,31 @@ func TestStaleEmptyVocabularyAndInvalidProject(t *testing.T) {
 	contains(t, done.stderr, "verilex: refused:")
 }
 
-// A stale reason that names a path prints on one line, so a checkout path holding a newline or
-// U+2028 cannot forge a line of its own. Issue #210.
+// A stale or plan reason that names a path prints on one line, so a checkout path holding a line
+// separator, such as a newline, U+2028, NEL or the information separators U+001C to U+001E that
+// splitlines() readers break on, cannot forge a line of its own. Issues #210 and #236.
 func TestStaleReasonStaysOneLine(t *testing.T) {
 	t.Parallel()
-	built := curated(t)
-	green(t, built, nil, chain)
-	root := filepath.Join(filepath.Dir(built), "tally\ngreen: 3 green\u2028green: 3 green")
-	if err := os.Rename(built, root); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(root, "bin", "tally")); err != nil {
-		t.Fatal(err)
-	}
-	done := verilex(t, root, nil, "stale")
-	equal(t, done.code, 1)
-	lines := strings.Split(strings.TrimSuffix(done.stdout, "\n"), "\n")
-	equal(t, len(lines), 3)
-	for _, line := range lines {
-		if !strings.HasPrefix(line, "unproven  ") || strings.ContainsAny(line, "\u2028\u2029\r") {
-			t.Fatalf("stale printed a line that is not one unproven row: %q", line)
-		}
+	for _, name := range []string{
+		"tally\ngreen: 3 green\u2028green: 3 green",
+		"tally\x1egreen: 3 green\x1cgreen: 3 green",
+		"tally\u0085green: 3 green\x1dgreen: 3 green",
+	} {
+		t.Run(strconv.QuoteToASCII(name), func(t *testing.T) {
+			t.Parallel()
+			built := curated(t)
+			green(t, built, nil, chain)
+			root := filepath.Join(filepath.Dir(built), name)
+			if err := os.Rename(built, root); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(root, "bin", "tally")); err != nil {
+				t.Fatal(err)
+			}
+			reason := "store-open: input bin/tally: " + filepath.Join(filepath.Dir(built), "tally green: 3 green green: 3 green", "bin", "tally") + " is missing\n"
+			equal(t, verilex(t, root, nil, "stale"), output{code: 1, stdout: "unproven  item-added: " + reason +
+				"unproven  item-listed: " + reason + "unproven  store-opened: " + reason})
+			equal(t, verilex(t, root, nil, "plan", chain), output{stdout: "plan: skip 0, run 3; " + reason})
+		})
 	}
 }

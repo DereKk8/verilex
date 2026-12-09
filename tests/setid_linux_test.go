@@ -63,16 +63,25 @@ func TestSetIDThatExecIgnoresNeverReusesGreen(t *testing.T) {
 		equal(t, stdout.String(), "plan: skip 0, run 3; item-stored apple: word changed\n")
 	})
 
-	// An unprivileged tracer, such as strace -f, makes exec ignore set-ID bits, so a green recorded
-	// untraced must not stand for a traced call. Issue #192 (S2).
+	// An unprivileged tracer, such as strace -f, makes exec ignore set-ID bits, and one that does
+	// not follow children, such as strace without -f, leaves them applied. verilex cannot tell
+	// which, so a traced call has no stamp for a set-ID file: an untraced green does not stand for
+	// it, and neither does a green recorded under a tracer. Issues #192 (S2) and #209.
 	t.Run("traced", func(t *testing.T) {
 		seeded()
-		cmd, _, _ := command(root, nil, "plan", chain)
-		stdout, stderr, err := traced(t, cmd)
-		if err != nil {
-			t.Fatalf("%v: %s", err, stderr)
+		want := "plan: skip 0, run 3; item-stored apple: word files: verilex is traced, so it cannot tell whether exec applies the set-ID bits of " + run + "\n"
+		for range 2 {
+			cmd, _, _ := command(root, nil, "run", chain)
+			if _, stderr, err := traced(t, cmd); err != nil {
+				t.Fatalf("%v: %s", err, stderr)
+			}
+			cmd, _, _ = command(root, nil, "plan", chain)
+			stdout, stderr, err := traced(t, cmd)
+			if err != nil {
+				t.Fatalf("%v: %s", err, stderr)
+			}
+			equal(t, stdout, want)
 		}
-		equal(t, stdout, "plan: skip 0, run 3; item-stored apple: word changed\n")
 	})
 }
 

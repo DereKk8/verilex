@@ -928,7 +928,8 @@ func rescanFramesIn(record *Record, runDir *dirFD, stepIDs map[string]dirID, pat
 	}
 
 	first, fresh := "", ""
-	check := func(d *dirFD, ids map[string]dirID, run string, frames []Frame, kept bool) (bool, error) {
+	// cleanedRun: a cleanup ran on run itself, so its own failed cleanup may have redacted a leak.
+	check := func(d *dirFD, ids map[string]dirID, run string, frames []Frame, kept, cleanedRun bool) (bool, error) {
 		changed := false
 		for i := range frames {
 			evName := filepath.Base(frames[i].Evidence)
@@ -947,7 +948,7 @@ func rescanFramesIn(record *Record, runDir *dirFD, stepIDs map[string]dirID, pat
 			}
 			// A verilex from before leaks were held redacted a late leak and, when its cleanup
 			// failed, saved it nowhere: on a frame step with no cause, only its marker shows it.
-			if earlierCause.Cause() == "" && stored.Cause() == "" && len(cleaned) > 0 {
+			if earlierCause.Cause() == "" && stored.Cause() == "" && (len(cleaned) > 0 || cleanedRun) {
 				if sub, err := d.openSubdir(evName); err == nil {
 					earlierCause.Leak = markedEntry(sub)
 					sub.close()
@@ -1004,7 +1005,7 @@ func rescanFramesIn(record *Record, runDir *dirFD, stepIDs map[string]dirID, pat
 		}
 		return changed, nil
 	}
-	if _, err := check(runDir, stepIDs, record.Run, record.Frame, false); err != nil {
+	if _, err := check(runDir, stepIDs, record.Run, record.Frame, false, false); err != nil {
 		return "", err
 	}
 	if record.Continues == "" {
@@ -1037,16 +1038,19 @@ func rescanFramesIn(record *Record, runDir *dirFD, stepIDs map[string]dirID, pat
 				return "", err
 			}
 		}
-		changed, err := check(earlierDir, nil, earlierRecord.Run, earlierRecord.Frame, true)
+		// A cleanup of the kept run that failed may have redacted a leak in the run's own frame
+		// steps and saved it nowhere, so its marker is checked there too.
+		cleanedRun := present(earlierDir, "frame-cleanup")
+		changed, err := check(earlierDir, nil, earlierRecord.Run, earlierRecord.Frame, true, cleanedRun)
 		if err == nil && changed {
 			err = saveIn(earlierDir, &earlierRecord)
 		}
-		if err == nil && present(earlierDir, "frame-cleanup") {
+		if err == nil && cleanedRun {
 			cleaned = append(cleaned, earlierRecord.Known)
 			// A cleanup of the kept run that failed after its teardown saved no cleanup frame
 			// step, so nothing scanned that teardown's evidence: scan it as that run's.
 			if !slices.ContainsFunc(earlierRecord.Frame, func(f Frame) bool { return f.Step == "cleanup" }) {
-				_, err = check(earlierDir, nil, earlierRecord.Run, []Frame{{Step: "cleanup", Evidence: filepath.Join(earlierDir.path, "frame-cleanup")}}, true)
+				_, err = check(earlierDir, nil, earlierRecord.Run, []Frame{{Step: "cleanup", Evidence: filepath.Join(earlierDir.path, "frame-cleanup")}}, true, true)
 			}
 		}
 		earlierDir.close()

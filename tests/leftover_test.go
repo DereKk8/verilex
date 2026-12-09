@@ -1488,3 +1488,21 @@ func TestRetriedCleanupFindsMarkerAcrossReadChunks(t *testing.T) {
 	done := verilex(t, root, nil, "cleanup", kept)
 	equal(t, done, output{2, "cleanup: done; " + kept + " is now inconclusive: secret pattern in evidence teardown.log\n", ""})
 }
+
+// An older verilex's cleanup of a kept run redacted a late secret in the run's passing launch
+// frame step and failed before it saved the record. Continuing that kept run instead of cleaning
+// it up again finds the marker, so the continuation ends inconclusive, not green. Issue #206.
+func TestContinuingAKeptRunAfterOlderFailedCleanupFindsItsMarker(t *testing.T) {
+	root := product(t)
+	admitted(t, root, "store-open", "item-stored")
+	kept := keptRun(t, verilex(t, root, nil, "run", "--keep", "store-open"))
+	cleanup := filepath.Join(recordOf(t, root, kept).Dir, "frame-cleanup")
+	if err := os.MkdirAll(cleanup, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(cleanup, "stdout"), "teardown\n", 0o600)
+	appendTo(t, keptLaunchLog(t, root, kept), "late [redacted]\n")
+	continued := verilex(t, root, nil, "run", "--continue", kept, "store-open | item-stored apple")
+	equal(t, continued.code, 2)
+	contains(t, continued.stdout, "secret pattern in evidence stdout")
+}

@@ -29,25 +29,43 @@ func execute(argv []string, evidence string, env []string, timeout int, stdin st
 	return executeIn(argv, evDir, env, timeout, stdin, alone)
 }
 
-// executeIn runs a frame step or a word in a session of its own, so a timeout also stops its
-// children. Every read and write of stdout, stderr and exit goes through evDir with O_NOFOLLOW.
-// With alone set, as for a word, executeIn returns only once no process the word started is left
-// (see stopLeftovers), so none can change the evidence after verilex reads it. A frame step's
-// children are left running, because launch and refresh start the instance. When a process of
-// the word does not stop, executeIn still records the exit and returns errLeftover.
+// errRecordRefused means evDir, or an entry at stdout or stderr inside it, was a link or another
+// entry verilex does not write through, so the step did not start. It matches errLink.
+var errRecordRefused = fmt.Errorf("evidence record refused: %w", errLink)
+
+// executeIn runs a frame step or a word as executeOrRefuse does; a step whose records are refused
+// does not start and ends with exit 2, which makes it inconclusive.
 func executeIn(argv []string, evDir *dirFD, env []string, timeout int, stdin string, alone bool) (*int, error) {
-	var stdoutWriter, stderrWriter io.Writer = io.Discard, io.Discard
+	code, err := executeOrRefuse(argv, evDir, env, timeout, stdin, alone)
+	if errors.Is(err, errRecordRefused) {
+		return ptr(2), nil
+	}
+	return code, err
+}
+
+// executeOrRefuse runs a frame step or a word in a session of its own, so a timeout also stops its
+// children. Every read and write of stdout, stderr and exit goes through evDir with O_NOFOLLOW;
+// with no evDir the step's output goes to the null device, so no copy waits on a process that
+// keeps it open. With alone set, as for a word, executeOrRefuse returns only once no process the
+// word started is left (see stopLeftovers), so none can change the evidence after verilex reads
+// it. A frame step's children are left running, because launch and refresh start the instance.
+// When a process of the word does not stop, executeOrRefuse still records the exit and returns
+// errLeftover. It returns errRecordRefused, without starting the step, when evDir or a record in
+// it is refused.
+func executeOrRefuse(argv []string, evDir *dirFD, env []string, timeout int, stdin string, alone bool) (*int, error) {
+	// A nil writer connects the step to the null device; an *os.File connects it to that file.
+	var stdoutWriter, stderrWriter io.Writer
 	if evDir != nil {
 		if err := evDir.verify(); err != nil {
 			if errors.Is(err, errLink) {
-				return ptr(2), nil
+				return nil, errRecordRefused
 			}
 			return nil, err
 		}
 		out, err := evDir.createFileNoFollow("stdout", 0600)
 		if err != nil {
 			if errors.Is(err, errLink) {
-				return ptr(2), nil
+				return nil, errRecordRefused
 			}
 			return nil, err
 		}
@@ -55,7 +73,7 @@ func executeIn(argv []string, evDir *dirFD, env []string, timeout int, stdin str
 		stderr, err := evDir.createFileNoFollow("stderr", 0600)
 		if err != nil {
 			if errors.Is(err, errLink) {
-				return ptr(2), nil
+				return nil, errRecordRefused
 			}
 			return nil, err
 		}
@@ -138,10 +156,12 @@ func executeIn(argv []string, evDir *dirFD, env []string, timeout int, stdin str
 	if code != nil {
 		text = fmt.Sprintf("%d\n", *code)
 	}
-	if err = evDir.writeFileNoFollow("exit", []byte(text), 0600); err != nil {
-		// A step may have replaced exit with a link, closed its evidence directory, or removed
-		// it; leave it untouched so scan or the replaced-directory check reports it. errLink
-		// matches fs.ErrPermission.
+	// A step may have made its evidence directory read-only: the record gets the owner's write
+	// and search back on the open handle for this write only, and the directory keeps its mode.
+	if err = evDir.withMode(0o300, func() error { return evDir.writeFileNoFollow("exit", []byte(text), 0600) }); err != nil {
+		// A step may have replaced exit with a link, or removed its evidence directory; leave it
+		// untouched so scan or the replaced-directory check reports it. errLink matches
+		// fs.ErrPermission.
 		if errors.Is(err, fs.ErrPermission) || (errors.Is(err, fs.ErrNotExist) && evDir.verify() != nil) {
 			return code, lingering
 		}

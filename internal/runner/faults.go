@@ -18,4 +18,11 @@ func init() {
 		}
 		return nil
 	}
+	// It also plants a link to VERILEX_FAULT_CLEANUP_LINK at frame-cleanup/stdout after cleanup
+	// checked and opened that folder, as a concurrent process can.
+	cleanupFault = func(evidence string) {
+		if target := os.Getenv("VERILEX_FAULT_CLEANUP_LINK"); target != "" {
+			_ = os.Symlink(target, filepath.Join(evidence, "stdout"))
+		}
+	}
 }

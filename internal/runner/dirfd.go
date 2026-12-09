@@ -653,7 +653,9 @@ func (d *dirFD) removeAll(name string) error {
 		}
 		return err
 	}
-	err = sub.removeContents()
+	// A directory a word made read-only is emptied through its open handle, which can only be that
+	// directory, never a file a process swaps in at its name.
+	err = sub.withMode(0o700, sub.removeContents)
 	sub.close()
 	if err != nil {
 		return err

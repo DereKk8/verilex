@@ -1,14 +1,16 @@
 package runner
 
 import (
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
-	"github.com/dlclark/regexp2"
 )
 
 // A scan whose hold fails, even with a permission error such as unreadable evidence gives, stops
@@ -203,7 +205,7 @@ func TestScanHoldsBeforeReplacingSecretLink(t *testing.T) {
 }
 
 // scanPath scans the directory at dir through its handle, as cleanup does.
-func scanPath(t *testing.T, dir string, p []*regexp2.Regexp, hold func(Scan) error) (Scan, error) {
+func scanPath(t *testing.T, dir string, p secrets, hold func(Scan) error) (Scan, error) {
 	t.Helper()
 	d, err := openDir(dir)
 	if err != nil {
@@ -211,4 +213,31 @@ func scanPath(t *testing.T, dir string, p []*regexp2.Regexp, hold func(Scan) err
 	}
 	defer d.close()
 	return scanDir(d, p, hold)
+}
+
+// Any error that opening, listing, seeking or reading one evidence entry gives makes that entry
+// unread, so the scan names it and goes on; an error on anything else, such as the redacted copy
+// the scan writes or a hold, still stops the scan (issue #177, ZT S5).
+func TestUnreadableIsAnyErrorReadingTheEntry(t *testing.T) {
+	entry := "/evidence/a-link"
+	for _, c := range []struct {
+		err     error
+		failure string
+		unread  bool
+	}{
+		{unread(&fs.PathError{Op: "read", Path: entry, Err: syscall.EIO}), "input/output error", true},
+		{unread(&fs.PathError{Op: "read", Path: entry, Err: syscall.EINVAL}), "invalid argument", true},
+		{unread(&fs.PathError{Op: "seek", Path: entry, Err: syscall.ESPIPE}), "illegal seek", true},
+		{unread(&fs.PathError{Op: "open", Path: entry, Err: syscall.ENXIO}), "no such device or address", true},
+		{fmt.Errorf("scanning: %w", unread(&fs.PathError{Op: "read", Path: entry, Err: syscall.EIO})), "input/output error", true},
+		{&fs.PathError{Op: "open", Path: entry, Err: syscall.EACCES}, "", true},
+		{&fs.PathError{Op: "rename", Path: entry, Err: syscall.ENOSPC}, "", false},
+		{holdError{unread(&fs.PathError{Op: "read", Path: entry, Err: syscall.EIO})}, "", false},
+		{errors.New("regex timed out"), "", false},
+	} {
+		failure, ok := unreadable(c.err)
+		if failure != c.failure || ok != c.unread {
+			t.Errorf("%v: got %q %v, want %q %v", c.err, failure, ok, c.failure, c.unread)
+		}
+	}
 }

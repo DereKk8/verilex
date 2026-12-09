@@ -25,7 +25,6 @@ import (
 	"github.com/DereKk8/verilex/internal/ledger"
 	"github.com/DereKk8/verilex/internal/stamp"
 	"github.com/DereKk8/verilex/internal/verdict"
-	"github.com/dlclark/regexp2"
 	"golang.org/x/sys/unix"
 )
 
@@ -34,7 +33,7 @@ const frameTimeout = 1800
 type Run struct {
 	project  dictionary.Project
 	steps    []dictionary.Step
-	patterns []*regexp2.Regexp
+	patterns secrets
 	record   Record
 	// dir is the run directory handle opened once at run creation and kept until Execute returns.
 	dir *dirFD
@@ -894,7 +893,7 @@ func privateCleanupDir(runPath, runID string) (string, *dirFD, error) {
 // may be one the kept run found while it ran and reported, so it counts only when a cleanup ran on
 // a run after that kept run without knowing it, or the frame step's evidence changed since (see
 // startCleanupIn).
-func rescanFramesIn(record *Record, runDir *dirFD, stepIDs map[string]dirID, patterns []*regexp2.Regexp, earlier bool) (string, error) {
+func rescanFramesIn(record *Record, runDir *dirFD, stepIDs map[string]dirID, patterns secrets, earlier bool) (string, error) {
 	type frameKey struct{ run, step string }
 	held := map[frameKey]HeldLeak{}
 	addHeld := func(items []HeldLeak) {

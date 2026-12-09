@@ -225,11 +225,11 @@ func TestUnreadableIsAnyErrorReadingTheEntry(t *testing.T) {
 		failure string
 		unread  bool
 	}{
-		{unread(&fs.PathError{Op: "read", Path: entry, Err: syscall.EIO}), "input/output error", true},
-		{unread(&fs.PathError{Op: "read", Path: entry, Err: syscall.EINVAL}), "invalid argument", true},
-		{unread(&fs.PathError{Op: "seek", Path: entry, Err: syscall.ESPIPE}), "illegal seek", true},
-		{unread(&fs.PathError{Op: "open", Path: entry, Err: syscall.ENXIO}), "no such device or address", true},
-		{fmt.Errorf("scanning: %w", unread(&fs.PathError{Op: "read", Path: entry, Err: syscall.EIO})), "input/output error", true},
+		{unread(&fs.PathError{Op: "read", Path: entry, Err: syscall.EIO}), syscall.EIO.Error(), true},
+		{unread(&fs.PathError{Op: "read", Path: entry, Err: syscall.EINVAL}), syscall.EINVAL.Error(), true},
+		{unread(&fs.PathError{Op: "seek", Path: entry, Err: syscall.ESPIPE}), syscall.ESPIPE.Error(), true},
+		{unread(&fs.PathError{Op: "open", Path: entry, Err: syscall.ENXIO}), syscall.ENXIO.Error(), true},
+		{fmt.Errorf("scanning: %w", unread(&fs.PathError{Op: "read", Path: entry, Err: syscall.EIO})), syscall.EIO.Error(), true},
 		{&fs.PathError{Op: "open", Path: entry, Err: syscall.EACCES}, "", true},
 		{&fs.PathError{Op: "rename", Path: entry, Err: syscall.ENOSPC}, "", false},
 		{holdError{unread(&fs.PathError{Op: "read", Path: entry, Err: syscall.EIO})}, "", false},

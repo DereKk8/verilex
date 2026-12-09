@@ -24,8 +24,10 @@ const docsDir = "docs"
 // with the word claim or claims in any case, then a space, one of : ; , =, a dash before a space
 // or a dash, or the end (<!-- claim: chain-red -->, <!-- claims; chain-red -->), is meant as an
 // anchor, so it is read as one and refused unless written exactly or read as a note.
-// A note goes on with a plain word of letters and digits that is no claim id (<!-- Claims below
-// were reviewed -->, matched by note), and is not an anchor; nor is <!-- claim-free section -->.
+// A note goes on with a plain word of letters and digits that is no claim id in any case
+// (<!-- Claims below were reviewed -->, matched by note), and is not an anchor; nor is
+// <!-- claim-free section -->. A word that is a claim id in another case (<!-- Claims Login -->
+// for the claim login) is a mistyped anchor, as the word claims itself is read in any case.
 // A mistyped anchor that reads as a note (<!-- claims item listed -->) ties nothing.
 var (
 	anchorStart = regexp.MustCompile(`(?i)^<!--\s*claims?(?:[\s:;,=]|-[\s-]|$)`)
@@ -80,10 +82,8 @@ func (ix Index) passages(p dictionary.Project) ([]Passage, error) {
 				continue
 			}
 			m := anchorLine.FindStringSubmatch(line)
-			if word := note.FindStringSubmatch(line); m == nil && word != nil {
-				if _, ok := ix.claims[word[1]]; !ok {
-					continue
-				}
+			if word := note.FindStringSubmatch(line); m == nil && word != nil && !ix.claimInAnyCase(word[1]) {
+				continue
 			}
 			if m == nil || len(strings.Fields(m[1])) == 0 {
 				return fmt.Errorf("%s:%d: write an anchor as `<!-- claims: <claim> ... -->`, naming at least one claim", file, i+1)
@@ -106,6 +106,16 @@ func (ix Index) passages(p dictionary.Project) ([]Passage, error) {
 		return nil
 	})
 	return found, err
+}
+
+// claimInAnyCase reports whether word is a claim id, ignoring case.
+func (ix Index) claimInAnyCase(word string) bool {
+	for id := range ix.claims {
+		if strings.EqualFold(id, word) {
+			return true
+		}
+	}
+	return false
 }
 
 // indented reports a line of an indented code block, where an anchor is an example: the same rule
@@ -137,7 +147,7 @@ func within(p dictionary.Project, passages []Passage, touched []string) []Passag
 	var paths []string
 	for _, item := range touched {
 		if kind, value := classifyChange(item); kind == "path" {
-			paths = append(paths, resolve(value))
+			paths = append(paths, resolve(p.Root, value))
 		}
 	}
 	out := []Passage{}

@@ -105,8 +105,17 @@ func (s state) env(all []state) runner.Env {
 }
 
 // trials runs every trial, up to parallel at once, each in its own directory under dir.
+//
+// On Linux verilex counts a hidden process that became its child while a word ran as the word's
+// (see runner), so a hidden process that one trial leaves behind can make a word of another
+// trial that runs at the same time inconclusive. Such a trial runs again on its own once the
+// others end, and its second result counts. First verilex stops every process the earlier trials
+// left as its child, so none can start a process while the trial runs alone. When verilex cannot
+// confirm that they stopped, for example because a signal is denied, no trial runs alone: each
+// keeps its first result, so a process that survived never decides a trial run alone.
 func trials(p dictionary.Project, dir string, specs []Trial, first int) []Trial {
 	results := make([]Trial, len(specs))
+	lingered := make([]bool, len(specs))
 	slots := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
 	for i, spec := range specs {
@@ -115,20 +124,36 @@ func trials(p dictionary.Project, dir string, specs []Trial, first int) []Trial 
 			defer wg.Done()
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			results[i] = trial(p, filepath.Join(dir, fmt.Sprintf("%02d-%s-%s", first+i+1, spec.State, spec.Word)), spec)
+			results[i], lingered[i] = trial(p, filepath.Join(dir, fmt.Sprintf("%02d-%s-%s", first+i+1, spec.State, spec.Word)), spec)
 		}()
 	}
 	wg.Wait()
+	if len(specs) > 1 {
+		for i, spec := range specs {
+			if !lingered[i] {
+				continue
+			}
+			if stopStrays() != nil {
+				break
+			}
+			results[i], _ = trial(p, filepath.Join(dir, fmt.Sprintf("%02d-%s-%s-alone", first+i+1, spec.State, spec.Word)), spec)
+		}
+	}
 	return results
 }
 
+// stopStrays stops the processes earlier trials left behind (see runner.StopStrays); tests
+// replace it to reach a process verilex may not stop.
+var stopStrays = runner.StopStrays
+
 // trial runs one chain on one state and reads the verdict of its last step, the word on trial.
-func trial(p dictionary.Project, dir string, t Trial) Trial {
+// It also reports whether a word of the chain ended inconclusive because a process did not stop.
+func trial(p dictionary.Project, dir string, t Trial) (Trial, bool) {
 	t.Run = dir
 	record, err := runner.Trial(p, t.Chain, t.steps, dir, t.env)
 	if err != nil {
 		t.Verdict, t.Reason = string(verdict.Inconclusive), err.Error()
-		return t
+		return t, false
 	}
 	last := len(t.steps) - 1
 	inconclusive := record.Verdict == nil || *record.Verdict == verdict.Inconclusive
@@ -151,7 +176,7 @@ func trial(p dictionary.Project, dir string, t Trial) Trial {
 	if len(record.Words) > last {
 		t.Evidence = record.Words[last].Evidence
 	}
-	return t
+	return t, record.Lingered()
 }
 
 // sameStates builds the chain a word is tried on: the chain of its latest counted use that still

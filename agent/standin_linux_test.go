@@ -18,6 +18,7 @@ import (
 // not in the brain. Existing brain/stop/rule tests cover terminal devices, time
 // budgets, suggestion phases, leftover children and verdict ordering in depth.
 func TestScriptedStandinBrain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		verdict, defect, locked string
 		code                    int
@@ -27,15 +28,17 @@ func TestScriptedStandinBrain(t *testing.T) {
 		{"inconclusive", "", "1", 2},
 	} {
 		t.Run(tc.verdict, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			dir, product, ledger := admittedProduct(t)
+			t.Parallel()
+			fakeHome := t.TempDir()
+			p := admittedProduct(t)
+			dir, product, ledger := p.dir, p.product, p.ledger
 			marker := "standin-marker\n"
 			put := func(path, content string) {
 				t.Helper()
 				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				if err := writeNoFork(path, []byte(content), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -43,7 +46,6 @@ func TestScriptedStandinBrain(t *testing.T) {
 			if err := os.Symlink(coreBin, filepath.Join(product, "standin-core-link")); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("PATH", filepath.Dir(coreBin)+":"+os.Getenv("PATH"))
 			if err := commitAll(product); err != nil {
 				t.Fatal(err)
 			}
@@ -54,8 +56,8 @@ func TestScriptedStandinBrain(t *testing.T) {
 			for _, target := range []string{home, ledger, callerHome, callerLedger, judgments} {
 				put(filepath.Join(target, "standin-marker"), marker)
 			}
-			credential := filepath.Join(os.Getenv("HOME"), ".standin", "auth")
-			otherHome := filepath.Join(os.Getenv("HOME"), "other")
+			credential := filepath.Join(fakeHome, ".standin", "auth")
+			otherHome := filepath.Join(fakeHome, "other")
 			put(credential, marker)
 			put(otherHome, marker)
 
@@ -106,22 +108,22 @@ func TestScriptedStandinBrain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for key, value := range map[string]string{
-				"STANDIN_NAMESPACES": string(data),
-				"STANDIN_LAUNCHER":   agentBin, "STANDIN_COMMANDS": commands,
-				"STANDIN_LEDGER": ledger, "STANDIN_STATE": home,
-				"STANDIN_VERILEX_HOME": callerHome, "STANDIN_VERILEX_LEDGER": callerLedger, "STANDIN_JUDGMENTS": judgments,
-				"VERILEX_HOME": callerHome, "VERILEX_LEDGER": callerLedger,
-				"STANDIN_OTHER_HOME": otherHome, "STANDIN_OUTSIDE": outside,
-				"STANDIN_HOST_PID": strconv.Itoa(os.Getpid()), "STANDIN_HOST_PORT": port,
-				"STANDIN_HOST_SOCKET": hostSock, "STANDIN_HOST_ABSTRACT": abstract,
-				"TALLY_DEFECT": tc.defect, "TALLY_SIMULATE_LOCK": tc.locked,
-			} {
-				t.Setenv(key, value)
-			}
+			env := append(p.env(),
+				"HOME="+fakeHome,
+				"PATH="+filepath.Dir(coreBin)+":"+os.Getenv("PATH"),
+				"STANDIN_NAMESPACES="+string(data),
+				"STANDIN_LAUNCHER="+agentBin, "STANDIN_COMMANDS="+commands,
+				"STANDIN_LEDGER="+ledger, "STANDIN_STATE="+home,
+				"STANDIN_VERILEX_HOME="+callerHome, "STANDIN_VERILEX_LEDGER="+callerLedger, "STANDIN_JUDGMENTS="+judgments,
+				"VERILEX_HOME="+callerHome, "VERILEX_LEDGER="+callerLedger,
+				"STANDIN_OTHER_HOME="+otherHome, "STANDIN_OUTSIDE="+outside,
+				"STANDIN_HOST_PID="+strconv.Itoa(os.Getpid()), "STANDIN_HOST_PORT="+port,
+				"STANDIN_HOST_SOCKET="+hostSock, "STANDIN_HOST_ABSTRACT="+abstract,
+				"TALLY_DEFECT="+tc.defect, "TALLY_SIMULATE_LOCK="+tc.locked,
+			)
 			before := readTree(t, product)
 			ledgerBefore := readTree(t, ledger)
-			run := launchKept(t, dir, coreBin, "", "--project", product, "--home", home, "--ledger", ledger,
+			run := launchKeptEnv(t, dir, coreBin, "", env, "--project", product, "--home", home, "--ledger", ledger,
 				"--harnesses", templates, "--allow-harness", "--harness", "standin", "--model", "scripted",
 				"--intent", "prove the store opens", "--claim", "item-listed")
 			var report struct {
@@ -193,7 +195,7 @@ func TestScriptedStandinBrain(t *testing.T) {
 					t.Fatalf("ledger file changed: %s", path)
 				}
 			}
-			rows := instancesDown(t, product, home)
+			rows := instancesDown(t, product, home, p.stores)
 			if len(rows) != 3 {
 				t.Fatalf("home has %d runs, want only the three permitted runs", len(rows))
 			}

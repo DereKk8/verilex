@@ -46,18 +46,22 @@ func Main(argv []string, stdout, stderr io.Writer, timer run.Timer) int {
 	// run directory. A second SIGTERM or SIGINT ends the launcher at once. SIGHUP stays ignored
 	// when the launcher started with it ignored, as under nohup.
 	caught := []os.Signal{syscall.SIGTERM, os.Interrupt}
-	if !signal.Ignored(syscall.SIGHUP) {
+	hangup := !signal.Ignored(syscall.SIGHUP)
+	if hangup {
 		caught = append(caught, syscall.SIGHUP)
 	}
 	interrupt, stop := signal.NotifyContext(context.Background(), caught...)
 	defer stop()
+	if hangup {
+		// A closed terminal sends SIGHUP twice (the kernel, then the shell). This channel keeps
+		// SIGHUP caught until the launcher exits, so a later SIGHUP is dropped and cannot end it
+		// while Run cleans up. signal.Ignore is not used: a SIGHUP that arrives while it switches
+		// the handler takes the default action and kills the launcher. It is added after
+		// interrupt, so no SIGHUP reaches only this channel.
+		signal.Notify(make(chan os.Signal, 1), syscall.SIGHUP)
+	}
 	go func() {
 		<-interrupt.Done()
-		// A closed terminal sends SIGHUP twice (the kernel, then the shell), so SIGHUP stays
-		// ignored after a signal. The deferred stop ends interrupt too, with no signal.
-		if context.Cause(interrupt) != context.Canceled {
-			signal.Ignore(syscall.SIGHUP)
-		}
 		stop()
 	}()
 	opts.Interrupt = interrupt

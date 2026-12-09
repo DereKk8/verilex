@@ -74,7 +74,7 @@ func claimSurface(project dictionary.Project, words []dictionary.Word, args opti
 		return refuse(err)
 	}
 	if record.Dir != "" {
-		if err = runner.Save(record.Dir, &record); err != nil {
+		if err = runner.Save(record.Dir, &record); err != nil && runErr == nil {
 			return refuse(err)
 		}
 	}
@@ -82,7 +82,7 @@ func claimSurface(project dictionary.Project, words []dictionary.Word, args opti
 }
 
 // coverChain attaches a missed-claim warning to a run of the caller's chain that was given a diff.
-func coverChain(project dictionary.Project, chain string, steps []dictionary.Step, record *runner.Record, changed []string) error {
+func coverChain(project dictionary.Project, chain string, steps []dictionary.Step, record *runner.Record, changed []string, persist bool) error {
 	if len(changed) == 0 {
 		return nil
 	}
@@ -98,7 +98,9 @@ func coverChain(project dictionary.Project, chain string, steps []dictionary.Ste
 		return err
 	}
 	if record.Dir != "" {
-		return runner.Save(record.Dir, record)
+		if err = runner.Save(record.Dir, record); err != nil && persist {
+			return err
+		}
 	}
 	return nil
 }

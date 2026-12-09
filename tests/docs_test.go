@@ -3,6 +3,7 @@ package tests
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ const guide = "# Guide\n\nHow tally works.\n\n" +
 // Done-when (PER-321): a code change names the doc passages tied to the claims it touches, and a
 // doc change names the claims its passages are tied to, without re-running anything.
 func TestChangeLookupNamesTiedDocPassages(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	writeDoc(t, filepath.Join(root, "docs", "guide.md"), guide)
 	writeDoc(t, filepath.Join(root, "docs", "notes", "plain.md"), "# Plain\n\nNo anchors.\n")
@@ -57,6 +59,7 @@ func TestChangeLookupNamesTiedDocPassages(t *testing.T) {
 // Done-when (PER-321): an anchor that names a claim that does not exist, or that ties no passage,
 // is refused, so a doc never points at a claim nobody proves.
 func TestChangeLookupRefusesABrokenDocAnchor(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	writeDoc(t, filepath.Join(root, "docs", "guide.md"), "# Guide\n\n## Adding items\n\n<!-- claims: item-added item-addded -->\n")
 	done := verilex(t, root, nil, "index", "--changed", "bin/tally")
@@ -83,6 +86,15 @@ func TestChangeLookupRefusesABrokenDocAnchor(t *testing.T) {
 		equal(t, done.stdout, "")
 		equal(t, done.stderr, "verilex: refused: docs/guide.md:4: write an anchor as `<!-- claims: <claim> ... -->`, naming at least one claim\n")
 	}
+	// A one-word claim id after the word, in any case, is a near-miss anchor, not a note (issue #67).
+	write(t, claimFile(root, "login"), strings.Replace(read(t, claimFile(root, "store-opened")), "claim: store-opened", "claim: login", 1), 0644)
+	for _, anchor := range []string{"<!-- claims login -->", "<!-- Claims Login -->", "<!-- claim LOGIN -->", "<!-- Claims login -->"} {
+		writeDoc(t, filepath.Join(root, "docs", "guide.md"), "# Guide\n\n## Signing in\n"+anchor+"\n")
+		done = verilex(t, root, nil, "index", "--changed", "docs/guide.md")
+		equal(t, done.code, 2)
+		equal(t, done.stdout, "")
+		equal(t, done.stderr, "verilex: refused: docs/guide.md:4: write an anchor as `<!-- claims: <claim> ... -->`, naming at least one claim\n")
+	}
 	// A note that opens with the word but goes on with a plain word is no anchor. So is a mistyped
 	// anchor that reads as one, such as <!-- claims item listed -->: it ties nothing (documented).
 	for _, comment := range []string{"<!-- claims item listed -->", "<!-- claims for item-listed -->",
@@ -98,6 +110,7 @@ func TestChangeLookupRefusesABrokenDocAnchor(t *testing.T) {
 // An anchor shown as an example in an indented code block (four spaces or a tab) ties nothing, as
 // on the site, which shows it; and a UTF-8 byte order mark does not hide the first heading.
 func TestChangeLookupReadsOnlyTheAnchorsTheSiteHides(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	writeDoc(t, filepath.Join(root, "docs", "guide.md"), "\ufeff# Guide\n<!-- claims: item-added -->\n")
 	done := verilex(t, root, nil, "index", "--changed", "docs")
@@ -117,6 +130,7 @@ func TestChangeLookupReadsOnlyTheAnchorsTheSiteHides(t *testing.T) {
 // Only regular files under docs/ are read: a dangling symlink cannot refuse the lookup, a symlink
 // to a file outside the product is not read, and a FIFO cannot block it.
 func TestChangeLookupReadsOnlyRegularDocs(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	docs := filepath.Join(root, "docs")
 	writeDoc(t, filepath.Join(docs, "guide.md"), "# Guide\n<!-- claims: item-added -->\n")

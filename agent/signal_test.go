@@ -13,8 +13,10 @@ import (
 // A launcher ended by SIGTERM, SIGINT or SIGHUP while its brain runs leaves no run directory
 // behind and prints no verdict: the run is inconclusive.
 func TestSignalLeavesNoRunDirectory(t *testing.T) {
+	t.Parallel()
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP} {
 		t.Run(sig.String(), func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			fake := writeFake(t, dir, fakeFiles{run: claimRun("green", "r1", []string{"store-opened"}, nil), ticket: ticketJSON("stub", "stub")})
 			brain := writeBrain(t, dir, holdBrain+"verilex run --json --named store-opened\n")
@@ -64,19 +66,21 @@ func TestSignalLeavesNoRunDirectory(t *testing.T) {
 // A signal while verilex answers a lookup before the brain starts ends the launcher at once and
 // says it was interrupted, never that the time budget ended.
 func TestSignalDuringLookupIsInterrupted(t *testing.T) {
+	t.Parallel()
 	for _, sub := range []string{"ticket", "claims"} {
 		t.Run(sub, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			fake := writeFake(t, dir, fakeFiles{ticket: ticketJSON("stub", "stub")})
 			slow := filepath.Join(dir, "slow-verilex")
 			body := "#!/bin/sh\ntouch \"" + dir + "/asked\"\nfor a in \"$@\"; do [ \"$a\" = " + sub + " ] && sleep 30; done\nexec " + fake + " \"$@\"\n"
-			if err := os.WriteFile(slow, []byte(body), 0o700); err != nil {
+			if err := writeNoFork(slow, []byte(body), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			args := []string{"--intent", "prove the store opens", "--harness", "stub", "--model", "stub"}
 			if sub == "ticket" {
 				ticket := filepath.Join(dir, "ticket.yaml")
-				if err := os.WriteFile(ticket, []byte("intent: prove the store opens\nharness: stub\nmodel: stub\neffort: low\n"), 0o600); err != nil {
+				if err := writeNoFork(ticket, []byte("intent: prove the store opens\nharness: stub\nmodel: stub\neffort: low\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 				args = []string{"--ticket", ticket}

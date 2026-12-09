@@ -49,7 +49,8 @@ func skips(id string, labels ...string) string {
 }
 
 // age rewrites when every result was recorded: each pass in a ledger directory, resealed as a
-// writer that bypasses verilex would, or the history in a kept run's run.json.
+// writer that bypasses verilex would, or the history and the passes not yet recorded in a kept
+// run's run.json.
 func age(t *testing.T, path string, by time.Duration) {
 	t.Helper()
 	at := time.Now().Add(-by).UTC().Format(time.RFC3339)
@@ -66,6 +67,11 @@ func age(t *testing.T, path string, by time.Duration) {
 	for _, entry := range doc["history"].([]any) {
 		entry.(map[string]any)["recorded"] = at
 	}
+	if unrecorded, ok := doc["unrecorded"].(map[string]any); ok {
+		for _, entry := range unrecorded {
+			entry.(map[string]any)["recorded"] = at
+		}
+	}
 	data, err := json.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +82,7 @@ func age(t *testing.T, path string, by time.Duration) {
 // Rule: plan runs the same skip decision as run and runs nothing. A change no stamp covers, such
 // as docs, still skips, and the plan cites the run each step relies on.
 func TestDocsOnlyChangeSkipsWithCitations(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	first := green(t, root, nil, chain)
 	appendTo(t, filepath.Join(root, ".cursor", "skills", "verify-tally", "SKILL.md"), "\nA note for maintainers.\n")
@@ -101,6 +108,7 @@ func TestDocsOnlyChangeSkipsWithCitations(t *testing.T) {
 }
 
 func TestWordScriptChangeRunsLive(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	green(t, root, nil, chain)
 	appendTo(t, filepath.Join(root, ".verilex", "words", "item-listed", "run"), "# edited\n")
@@ -115,6 +123,7 @@ func TestWordScriptChangeRunsLive(t *testing.T) {
 
 // Rule: a recorded green result older than seven days is never reused.
 func TestExpiredResultRunsLive(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	first := green(t, root, nil, chain)
 	age(t, ledgerDir(root), 6*24*time.Hour)
@@ -156,7 +165,10 @@ func TestExpiredResultRunsLive(t *testing.T) {
 // Rule: --continue refreshes a kept instance, asks the doctor, skips what the instance already
 // proves and runs only the rest on it.
 func TestContinueRunsOnlyTheChangedWord(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
+	// A kept run records no pass before cleanup, so a fresh run puts one on record for plan to read.
+	green(t, root, nil, chain)
 	kept := green(t, root, nil, chain, "--keep")
 	store := stores(t, root)
 	equal(t, len(store), 1)
@@ -206,6 +218,7 @@ func TestContinueRunsOnlyTheChangedWord(t *testing.T) {
 // A word that changes state is never run twice on one instance: when such a word must run live
 // on a kept instance that already holds its effects, --continue refuses before touching anything.
 func TestContinueRefusesToRunAStateChangingWordAgain(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	kept := green(t, root, nil, chain, "--keep")
 	appendTo(t, filepath.Join(root, ".verilex", "words", "item-stored", "run"), "# edited\n")
@@ -236,7 +249,9 @@ func TestContinueRefusesToRunAStateChangingWordAgain(t *testing.T) {
 
 // Rule: a provisional or drift-suspect word never skips, in plan, run or --continue.
 func TestDriftSuspectWordNeverSkips(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
+	green(t, root, nil, chain)
 	kept := green(t, root, nil, chain, "--keep")
 	items := feature(root, "items.md")
 	original := read(t, items)
@@ -265,6 +280,7 @@ func TestDriftSuspectWordNeverSkips(t *testing.T) {
 }
 
 func TestContinueRefusalsAndRefreshFailure(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	done := verilex(t, root, nil, "run", chain, "--continue", "no-such-run")
 	equal(t, done.stderr, "verilex: refused: no-such-run is not a run of tally\n")
@@ -300,6 +316,7 @@ func TestContinueRefusalsAndRefreshFailure(t *testing.T) {
 }
 
 func TestReadOnlyWordProvidesNothing(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	path := filepath.Join(root, ".verilex", "words", "item-stored", "word.md")
 	write(t, path, strings.Replace(read(t, path), "entry: cli", "entry: cli\nprovides: [shelf]\nread_only: true", 1), 0644)
@@ -314,4 +331,78 @@ func headline(reason string) string {
 		return string(runes[:299]) + "…"
 	}
 	return reason
+}
+
+// Rule: a kept run proves nothing for a fresh instance until `verilex cleanup` ends it green,
+// because tearing its instance down can still turn it inconclusive.
+func TestKeptRunProvesNothingUntilCleanupEndsItGreen(t *testing.T) {
+	t.Parallel()
+	root := product(t)
+	appendTo(t, filepath.Join(root, ".verilex", "frame", "cleanup"), "\nif os.environ.get(\"LEAK\"):\n    print(\"leak ghp_\" + \"A\" * 36)\n")
+	admitted(t, root)
+	leak := map[string]string{"LEAK": "1"}
+
+	kept := green(t, root, nil, chain, "--keep")
+	equal(t, plan(t, root, chain).stdout, "plan: skip 0, run 3; store-open: no green result on record\n")
+	done := verilex(t, root, leak, "cleanup", kept.Run)
+	equal(t, done.code, 2)
+	equal(t, *recordOf(t, root, kept.Run).Verdict, "inconclusive")
+	equal(t, plan(t, root, chain).stdout, "plan: skip 0, run 3; store-open: no green result on record\n")
+	equal(t, len(passes(t, ledgerDir(root))), 0)
+
+	kept = green(t, root, nil, chain, "--keep")
+	equal(t, verilex(t, root, nil, "cleanup", kept.Run).stdout, "cleanup: done\n")
+	equal(t, plan(t, root, chain).stdout, "plan: skip 3, run 0\n"+skips(kept.Run, "store-open", "item-stored apple", "item-listed apple"))
+}
+
+// Rule: a kept run's passes go to the ledger the run itself used, whatever VERILEX_LEDGER
+// `verilex cleanup` runs with.
+func TestKeptRunPassesGoToTheLedgerTheRunUsed(t *testing.T) {
+	t.Parallel()
+	for _, keptShared := range []bool{true, false} {
+		t.Run(map[bool]string{true: "kept-shared", false: "kept-home"}[keptShared], func(t *testing.T) {
+			t.Parallel()
+			root := curated(t)
+			shared := filepath.Join(t.TempDir(), "ledger")
+			withShared := map[string]string{"VERILEX_LEDGER": shared}
+			keptEnv, cleanupEnv := withShared, map[string]string(nil)
+			used, other := filepath.Join(shared, "tally"), ledgerDir(root)
+			if !keptShared {
+				keptEnv, cleanupEnv = nil, withShared
+				used, other = other, used
+			}
+			kept := green(t, root, keptEnv, chain, "--keep")
+			equal(t, verilex(t, root, cleanupEnv, "cleanup", kept.Run).stdout, "cleanup: done\n")
+			equal(t, len(passes(t, used)), 3)
+			equal(t, len(passes(t, other)), 0)
+			equal(t, verilex(t, root, keptEnv, "plan", chain).stdout, "plan: skip 3, run 0\n"+skips(kept.Run, "store-open", "item-stored apple", "item-listed apple"))
+		})
+	}
+}
+
+// Rule: a kept run's passes carry the time the run proved them, not the time of its cleanup, so a
+// kept run cleaned up late never stretches a result past 7 days.
+func TestKeptRunPassesKeepTheRunsTime(t *testing.T) {
+	t.Parallel()
+	root := curated(t)
+	kept := green(t, root, nil, chain, "--keep")
+	age(t, filepath.Join(kept.Dir, "run.json"), 8*24*time.Hour)
+	equal(t, verilex(t, root, nil, "cleanup", kept.Run).stdout, "cleanup: done\n")
+	equal(t, plan(t, root, chain).stdout, "plan: skip 0, run 3; store-open: no green result on record\n")
+	equal(t, len(passes(t, ledgerDir(root))), 0)
+
+	// A kept run cleaned up soon after it ran records passes dated when the run proved them.
+	kept = green(t, root, nil, chain, "--keep")
+	age(t, filepath.Join(kept.Dir, "run.json"), 3*24*time.Hour)
+	equal(t, verilex(t, root, nil, "cleanup", kept.Run).stdout, "cleanup: done\n")
+	equal(t, plan(t, root, chain).stdout, "plan: skip 3, run 0\n"+skips(kept.Run, "store-open", "item-stored apple", "item-listed apple"))
+	for _, p := range passes(t, ledgerDir(root)) {
+		at, err := time.Parse(time.RFC3339, p.fields["recorded"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if age := time.Since(at); age < 71*time.Hour || age > 73*time.Hour {
+			t.Fatalf("pass %s is dated %s, not when run %s proved it", p.path, at, kept.Run)
+		}
+	}
 }

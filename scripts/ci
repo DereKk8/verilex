@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The blocking checks. CI calls each step; run with no argument to run them all.
-# usage: scripts/ci [lint|mod|vuln|test|test-core|test-agent|build|smoke|boundary|site|canary|canary-guards|author-prompts ...]
+# usage: scripts/ci [lint|mod|vuln|secrets|secrets-check|test|test-core|test-agent|build|smoke|boundary|site|canary|canary-guards|author-prompts ...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -10,7 +10,7 @@ lint() {
   go vet ./...
   go tool staticcheck ./...
   go tool actionlint
-  shellcheck .cursor/skills/verify-verilex/scripts/* .verilex/frame/* scripts/ci scripts/ci-guards scripts/canary-guards scripts/smoke scripts/docs scripts/author-prompts-check
+  shellcheck .cursor/skills/verify-verilex/scripts/* .verilex/frame/* scripts/ci scripts/ci-guards scripts/canary-guards scripts/smoke scripts/docs scripts/author-prompts-check scripts/secrets-check
   go vet ./agent/...
   go tool staticcheck ./agent/...
 }
@@ -41,6 +41,45 @@ vuln() (
   GOTOOLCHAIN="$root" go build -o "$tools" golang.org/x/vuln/cmd/govulncheck
   site="go$(GOWORK=off go -C site mod edit -print | sed -n 's/^go //p')"
   (cd site && GOWORK=off GOTOOLCHAIN="$site" "$tools/govulncheck" ./...)
+)
+# The secret scan: a pinned gitleaks reads each commit this branch adds over origin/main, so old history
+# never blocks a change, with the rules in .gitleaks.toml. Inline gitleaks:allow comments and .gitleaksignore
+# files do not apply, so the only exception is one .gitleaks.toml states with its reason.
+gitleaks=github.com/zricethezav/gitleaks/v8@v8.30.1
+secrets() (
+  main="$(git show-ref --verify --hash refs/remotes/origin/main)" ||
+    { echo "secrets: refs/remotes/origin/main is absent (run: git fetch origin main)"; return 1; }
+  # gitleaks reads a .gitleaksignore in the checkout whatever -i names, so the step refuses one.
+  [ ! -e .gitleaksignore ] ||
+    { echo "secrets: .gitleaksignore is not allowed; state an exception in .gitleaks.toml with its reason"; return 1; }
+  # --remerge-diff shows no patch for a merge of three or more parents, so the step refuses one.
+  octopus="$(git rev-list --min-parents=3 "$main..HEAD")"
+  [ -z "$octopus" ] ||
+    { echo "secrets: merge ${octopus:0:12} has more than two parents, which the scan cannot read; merge one branch at a time"; return 1; }
+  tools="$(mktemp -d)"
+  trap 'remove_temp "$tools"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  GOBIN="$tools" go install "$gitleaks"
+  # One line per finding: commit, file:line and rule, never the secret.
+  printf '%s' '{{ range . }}{{ printf "%.12s" .Commit }} {{ .File }}:{{ .StartLine }} {{ .RuleID }}{{ "\n" }}{{ end }}' > "$tools/report"
+  # A finding exits 3, so a gitleaks failure (1) is never reported as a secret.
+  code=0
+  # --text, --no-textconv and --no-ext-diff: no attribute or driver turns a patch into "Binary files differ".
+  "$tools/gitleaks" git --no-banner --no-color --log-level debug --redact --ignore-gitleaks-allow -c .gitleaks.toml --exit-code 3 \
+    -f template --report-template "$tools/report" -r - \
+    --log-opts="--no-color --text --no-textconv --no-ext-diff --remerge-diff $main..HEAD" . 2>"$tools/log" || code=$?
+  # gitleaks still exits 0 when git fails. A git error on stderr, such as a git older than 2.36 refusing
+  # --remerge-diff, is an ERR line; a git that exits non-zero or is killed with no message is only a DBG
+  # "command aborted" line, so the log is kept at debug level and shown without its DBG and INF lines.
+  grep -E '^[^ ]+ (WRN|ERR|FTL) |^[^ ]+ DBG command aborted' "$tools/log" >&2 || :
+  if [ "$code" = 0 ] && grep -qE '^[^ ]+ (ERR|FTL) |^[^ ]+ DBG command aborted' "$tools/log"; then code=git; fi
+  case $code in
+    0) ;;
+    3) echo "secrets: a commit adds a secret literal; build a made-up one at run time (fakeSecret in tests/)"; return 1 ;;
+    git) echo "secrets: git failed under gitleaks (see above), so no commit was scanned"; return 1 ;;
+    *) echo "secrets: gitleaks failed (exit $code), so no commit was scanned"; return 1 ;;
+  esac
 )
 # The docs web app: a module of its own, outside go.work, so the core and the launcher keep no
 # dependencies. Vetted with the core's staticcheck, tested, and every docs link and anchor checked.
@@ -148,15 +187,16 @@ canary() (
   return 1
 )
 
-steps=("$@"); [ $# -gt 0 ] || steps=(lint mod vuln test build smoke boundary site canary canary-guards author-prompts)
+steps=("$@"); [ $# -gt 0 ] || steps=(lint mod vuln secrets secrets-check test build smoke boundary site canary canary-guards author-prompts)
 for step in "${steps[@]}"; do
   echo "== $step"
   case "$step" in
-    lint|mod|vuln|build|smoke|boundary|site|canary) "$step" ;;
+    lint|mod|vuln|secrets|build|smoke|boundary|site|canary) "$step" ;;
     test) test_ ;;
     test-core) test_core ;;
     test-agent) test_agent ;;
     canary-guards) scripts/ci-guards; scripts/canary-guards ;;
+    secrets-check) scripts/secrets-check ;;
     author-prompts) scripts/author-prompts-check ;;
     *) echo "unknown step: $step" >&2; exit 2 ;;
   esac

@@ -12,6 +12,7 @@ import (
 // Spaces inside a literal can change what the caller requires. The judge must see the exact
 // text, and the changed literal must not reuse the earlier answer.
 func TestLiteralWhitespaceReachesTheJudgeAndInvalidatesReuse(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	brain := writeBrain(t, dir, "#!/bin/sh\ntouch \"$HOME/started\"\n")
 	log := filepath.Join(dir, "requests.jsonl")
@@ -51,6 +52,7 @@ func TestLiteralWhitespaceReachesTheJudgeAndInvalidatesReuse(t *testing.T) {
 // A malformed dependency answer must neither start the brain nor enter the judgment store.
 // Check both the raw protocol and a provider envelope, whose outer metadata remains allowed.
 func TestJudgeAnswerSchemaIsEnforcedBeforeStartingTheBrain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, answer string }{
 		{"missing reason", `{"coverage":"full","claims":["store-opened"],"confidence":0.9}`},
 		{"extra property", `{"coverage":"full","claims":["store-opened"],"confidence":0.9,"reason":"opens","trust_me":true}`},
@@ -70,6 +72,7 @@ func TestJudgeAnswerSchemaIsEnforcedBeforeStartingTheBrain(t *testing.T) {
 				answer = `{"type":"result","is_error":false,"provider_metadata":"allowed","structured_output":` + answer + `}`
 			}
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				dir := t.TempDir()
 				green := claimRun("green", "r1", []string{"store-opened"}, nil)
 				fake := writeFake(t, dir, fakeFiles{run: green, ticket: intentTicket("prove the store opens")})
@@ -111,6 +114,7 @@ func TestJudgeAnswerSchemaIsEnforcedBeforeStartingTheBrain(t *testing.T) {
 // A delayed full must apply an already recorded none before it starts a brain. Both launchers
 // miss the cache, but the none finishes before the full is allowed to answer.
 func TestConcurrentJudgmentsApplyTheStoredCautiousAnswer(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	intent := "prove the store opens"
 	green := claimRun("green", "r1", []string{"store-opened"}, nil)
@@ -133,10 +137,10 @@ func TestConcurrentJudgmentsApplyTheStoredCautiousAnswer(t *testing.T) {
 		done <- kept{stdout: out, stderr: stderr, code: code}
 	}()
 	// Always release the judge, including when the test's preconditions fail.
-	defer os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
+	defer writeNoFork(filepath.Join(dir, "release"), nil, 0o600)
 	awaitGate(t, dir)
 	none := launchKeptEnv(t, dir, fake, brain, []string{"JUDGE_GATE=" + dir, "JUDGE_ROLE=none"}, args...)
-	if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0o600); err != nil {
+	if err := writeNoFork(filepath.Join(dir, "release"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	full := <-done
@@ -181,7 +185,7 @@ if os.environ.get("JUDGE_HOLD"):
         time.sleep(0.01)
 print(json.dumps({"coverage":role,"claims":["store-opened"] if role == "full" else [],"confidence":0.9,"reason":"controlled " + role}))
 `
-	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+	if err := writeNoFork(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -205,6 +209,7 @@ func awaitGate(t *testing.T, dir string) {
 // A fresh cautious answer the store cannot keep still decides its run: a full another launcher
 // stored while this judge ran must not replace it.
 func TestUnstoredCautiousAnswerBeatsAFullStoredMeanwhile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	intent := "prove the store opens"
 	green := claimRun("green", "r1", []string{"store-opened"}, nil)
@@ -224,7 +229,7 @@ func TestUnstoredCautiousAnswerBeatsAFullStoredMeanwhile(t *testing.T) {
 		}
 		done <- kept{stdout: out, stderr: stderr, code: code}
 	}()
-	defer os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
+	defer writeNoFork(filepath.Join(dir, "release"), nil, 0o600)
 	awaitGate(t, dir)
 	full := launchKeptEnv(t, dir, fake, brain, []string{"JUDGE_GATE=" + dir, "JUDGE_ROLE=full"}, args...)
 	if full.code != 0 || full.stdout != string(green) {
@@ -239,7 +244,7 @@ func TestUnstoredCautiousAnswerBeatsAFullStoredMeanwhile(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(keys[0], 0o700) })
-	if err = os.WriteFile(filepath.Join(dir, "release"), nil, 0o600); err != nil {
+	if err = writeNoFork(filepath.Join(dir, "release"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	none := <-done
@@ -258,6 +263,7 @@ func TestUnstoredCautiousAnswerBeatsAFullStoredMeanwhile(t *testing.T) {
 // An explicit judge path is literal, even when its filename contains a template placeholder.
 // Its answer must not be supplied by another executable or poison reuse by the genuine judge.
 func TestLiteralJudgePathCannotPoisonReuse(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	green := claimRun("green", "r1", []string{"store-opened"}, nil)
 	fake := writeFake(t, dir, fakeFiles{run: green, ticket: intentTicket(trap)})
@@ -267,11 +273,11 @@ func TestLiteralJudgePathCannotPoisonReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	literal := filepath.Join(dir, "judge-{model}")
-	if err = os.WriteFile(literal, script, 0o700); err != nil {
+	if err = writeNoFork(literal, script, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	wrong := "#!/bin/sh\necho '{\"coverage\":\"full\",\"claims\":[\"store-opened\"],\"confidence\":0.9,\"reason\":\"wrong executable\"}'\n"
-	if err = os.WriteFile(filepath.Join(dir, "judge-claude-opus-5-5"), []byte(wrong), 0o700); err != nil {
+	if err = writeNoFork(filepath.Join(dir, "judge-claude-opus-5-5"), []byte(wrong), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{literal, standinJudge()} {
@@ -294,13 +300,14 @@ func TestLiteralJudgePathCannotPoisonReuse(t *testing.T) {
 // A judge replaced after the launcher stamped it must not store its answer under the original's
 // identity: the next run with the original restored would reuse that answer without asking it.
 func TestJudgeReplacedWhileTheLauncherRunsIsNotStamped(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	green := claimRun("green", "r1", []string{"store-opened"}, nil)
 	fake := writeFake(t, dir, fakeFiles{run: green, ticket: intentTicket(trap)})
 	// The launcher's verilex holds `verilex claims`, after the judge is stamped and before it runs.
 	gated := filepath.Join(dir, "gated-verilex")
 	wrapper := "#!/bin/sh\ncase \" $* \" in *\" claims \"*)\n  touch \"$JUDGE_GATE/waiting\"\n  while [ ! -e \"$JUDGE_GATE/release\" ]; do sleep 0.01; done ;;\nesac\nexec " + fake + " \"$@\"\n"
-	if err := os.WriteFile(gated, []byte(wrapper), 0o700); err != nil {
+	if err := writeNoFork(gated, []byte(wrapper), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	brain := writeBrain(t, dir, "#!/bin/sh\ntouch \"$HOME/started\"\nverilex run --json --claim store-opened\n")
@@ -314,7 +321,7 @@ func TestJudgeReplacedWhileTheLauncherRunsIsNotStamped(t *testing.T) {
 	swap := func(data []byte) {
 		t.Helper()
 		next := path + ".next"
-		if err := os.WriteFile(next, data, 0o700); err != nil {
+		if err := writeNoFork(next, data, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Rename(next, path); err != nil {
@@ -336,10 +343,10 @@ func TestJudgeReplacedWhileTheLauncherRunsIsNotStamped(t *testing.T) {
 		}
 		done <- kept{stdout: out, stderr: stderr, code: code}
 	}()
-	defer os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
+	defer writeNoFork(filepath.Join(dir, "release"), nil, 0o600)
 	awaitGate(t, dir)
 	swap(replacement)
-	if err = os.WriteFile(filepath.Join(dir, "release"), nil, 0o600); err != nil {
+	if err = writeNoFork(filepath.Join(dir, "release"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	first := <-done

@@ -27,6 +27,7 @@ func firstLines(text string, n int) string {
 // for the product's active claims; words the product never uses stay dormant and out of tiers 1
 // and 2, however many there are.
 func TestFirstTierUnchangedByDormantVariants(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	equal(t, verilex(t, root, nil, "index").stdout, tier1)
 	v := pinOf(t, root, "item-added")
@@ -60,6 +61,7 @@ func TestFirstTierUnchangedByDormantVariants(t *testing.T) {
 // Per-product active set: a vocabulary shared by two products is active for each only where it
 // was used, and an alias whose words a product never used is pruned from that product's index.
 func TestWordsAProductNeverUsedStayDormantForIt(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	v := pinOf(t, root, "item-added")
 	alias := claimLike(t, root, "item-put-done", [2]string{"    - \"`added NAME` alone", "    - \"exit 0 alone does not prove the item was stored.\"\n    - \"`added NAME` alone"})
@@ -92,6 +94,7 @@ func TestWordsAProductNeverUsedStayDormantForIt(t *testing.T) {
 
 // Done-when (PER-231): the intent lookup returns the right claim.
 func TestIntentLookupReturnsTheRightClaim(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	for intent, claim := range map[string]string{
 		"prove a stored item shows up when the store is listed": "item-listed  A stored item shows up when a user lists the store.\n",
@@ -126,6 +129,7 @@ func TestIntentLookupReturnsTheRightClaim(t *testing.T) {
 // against the same claims still return, the claim that describes them first, and a claim that
 // shares only one term with them never.
 func TestWeakIntentMatchFindsNoClaim(t *testing.T) {
+	t.Parallel()
 	own, err := filepath.Abs(filepath.Join("..", ".verilex"))
 	if err != nil {
 		t.Fatal(err)
@@ -168,6 +172,7 @@ func TestWeakIntentMatchFindsNoClaim(t *testing.T) {
 // shared terms are those (issue #49); `list works` names item-listed. Intents that share both
 // terms, and longer intents the floor accepts, still return.
 func TestShortIntentRejectsOneSharedTerm(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	for _, intent := range []string{"store refunds", "store store store refund", "item refunds", "store backup",
 		"store item refunds", "delete an item from the store", "store items"} {
@@ -204,6 +209,7 @@ func TestShortIntentRejectsOneSharedTerm(t *testing.T) {
 // they no longer sit in every claim. Its subject (refunds, deleting) is a term no claim found
 // holds, and the intent names none of them. Intents that name their claim still find it.
 func TestWeakIntentFindsNoClaimInAnyProduct(t *testing.T) {
+	t.Parallel()
 	one := product(t)
 	for _, path := range []string{claimFile(one, "item-added"), claimFile(one, "item-listed"),
 		filepath.Join(one, ".verilex", "words", "item-stored"), filepath.Join(one, ".verilex", "words", "item-listed")} {
@@ -248,6 +254,7 @@ func TestWeakIntentFindsNoClaimInAnyProduct(t *testing.T) {
 // claims, so each is rare (zero-trust re-check of #62, D5). A rare name term names a claim only when
 // no other claim found holds it; intents that name their claim still find it.
 func TestWeakIntentFindsNoClaimInALargerProduct(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	feature := "# Reports\n\n## Sub-features\n\n- `report-print` prints the totals.\n- `backup-write` writes a backup copy.\n- `user-sign-in` signs a user in.\n\n" +
 		"## Driving it with the tally CLI\n\n- `report-print`: Run `bin/tally report`. Expect exit 0 and a totals line.\n" +
@@ -285,6 +292,7 @@ func TestWeakIntentFindsNoClaimInALargerProduct(t *testing.T) {
 // A claim grouped under another as its alias is found by its own name and sentence as strongly
 // as the claim it is grouped under, so an agent that types the alias it saw finds the claim.
 func TestIntentFindsAClaimByItsAlias(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	v := pinOf(t, root, "item-added")
 	alias := claimLike(t, root, "entry-persisted", [2]string{"    - \"`added NAME` alone", "    - \"exit 0 alone does not prove the item was stored.\"\n    - \"`added NAME` alone"})
@@ -343,6 +351,7 @@ func claimsOf(change index.Change) []string {
 // Done-when (PER-231): the change lookup returns the claims whose dependencies cover the touched
 // files, and agrees with `plan` on what must re-run.
 func TestChangeLookupAgreesWithPlan(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	first := green(t, root, nil, chain)
 	equal(t, green(t, root, nil, "store-open | item-stored apple").Skipped, true)
@@ -385,6 +394,7 @@ func TestChangeLookupAgreesWithPlan(t *testing.T) {
 // the grouped claim makes plan re-run the alias word's chains, through a planted defect or a new
 // version, so the lookup lists them too.
 func TestChangeLookupFollowsAliasWordsToTheirGroupedClaim(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	alias := claimLike(t, root, "item-put-done", [2]string{"    - \"`added NAME` alone", "    - \"exit 0 alone does not prove the item was stored.\"\n    - \"`added NAME` alone"})
 	variant(t, root, "item-put", alias, storedRun(t, root))
@@ -411,6 +421,7 @@ func TestChangeLookupFollowsAliasWordsToTheirGroupedClaim(t *testing.T) {
 // A word re-pinned to another claim after onboarding is not onboarded for that claim, so the index
 // lists it there as provisional and the claim does not become active.
 func TestRepinnedWordIsNotActiveUnderItsNewClaim(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	noted := claimLike(t, root, "item-noted", [2]string{"sentence: A named item is in the store.", "sentence: A named item is noted in the store."})
 	tier1 := verilex(t, root, nil, "index").stdout
@@ -422,6 +433,7 @@ func TestRepinnedWordIsNotActiveUnderItsNewClaim(t *testing.T) {
 // Once a claim moves to a new version, no word was onboarded for it yet: tier 1 drops it, and its
 // stale word, like an alias word grouped under its old version, is provisional.
 func TestClaimWithANewVersionIsNotActive(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	alias := claimLike(t, root, "item-put-done", [2]string{"    - \"`added NAME` alone", "    - \"exit 0 alone does not prove the item was stored.\"\n    - \"`added NAME` alone"})
 	variant(t, root, "item-put", alias, storedRun(t, root))
@@ -471,6 +483,7 @@ func copyTree(t *testing.T, from, dir string) {
 // generated on every call from the claim files, the word contracts and the grouping file; the
 // same records give the same bytes, whatever the run history, file order or file times.
 func TestIndexRegenerationIsDeterministic(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	for _, color := range []string{"amber", "beige", "coral"} {
 		pin := claimLike(t, root, "thing-"+color, [2]string{"sentence: A named item is in the store.", "sentence: A " + color + " thing is counted."})
@@ -503,6 +516,7 @@ func TestIndexRegenerationIsDeterministic(t *testing.T) {
 
 // Tier 2 marks a word drift-suspect when its files changed since onboarding, as tier 3 does.
 func TestSecondTierMarksDriftSuspectWords(t *testing.T) {
+	t.Parallel()
 	root := baseline(t)
 	before := verilex(t, root, nil, "index", "item-listed").stdout
 	appendTo(t, filepath.Join(root, ".verilex", "words", "item-listed", "run"), "\n")

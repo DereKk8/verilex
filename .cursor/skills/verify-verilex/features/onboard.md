@@ -19,6 +19,7 @@
 - `onboard-product` makes an onboarded word useful for another product from two counted uses there, without trials.
 - `onboard-new-version` asks again when a claim moves to a new version: an answer or a grouping recorded for the old version never places the new one.
 - `onboard-cross-repo` refuses a claim source in another repository while its feature file has uncommitted changes, and records the repository and commit in the decision.
+- `onboard-alone` runs again on its own, once the other trials end, a trial that verilex made inconclusive because a process did not stop, so on Linux a hidden process one trial leaves behind never decides another trial's verdict. Before the trial runs alone, verilex stops every process the earlier trials left as its children; when it cannot confirm that they stopped, such as when a signal is denied, no trial runs alone and onboarding stays inconclusive. A word that itself reports `blocked` with that text is not run again.
 
 ## How to get to it (user POV)
 
@@ -57,7 +58,7 @@ Preconditions:
 - **Mapping, fixed.** Map the step that proves the claim: ``sed -i -e 's|audit.md#item-audit$|audit.md#item-store|' -e 's|^      - Expect NAME on its own line\.$|      - "Expect exit 0 and `added NAME`; `store.json` lists NAME."|' "$K/item-audited.yaml"``, then pin the prose `verilex claims` names for `#item-store` as above. Run `"$S/vx" onb-remapped verilex onboard item-audit`: `onboarded item-audit: variant of item-added@<V1> through claim item-audited, matched mechanically; caught dropped-add`.
 - **Sealed.** Run `command cp "$G" "$S/grouping.before"`. Run `run` and `plan` of the default chain, `words`, `claims`, `check`, `index`, `onboard item-stored` (already) and `onboard item-trusted` (rejected), each through `"$S/vx" onb-ro-<command> verilex ...`. Run `"$S/vx" onb-ro-unchanged cmp "$S/grouping.before" "$G"`: exit `0`.
 - **Sealed, hand edit.** Run `sed -i 's/^    chain: store-open | item-stored apple | item-listed apple$/    chain: store-open | item-listed apple/' "$G"`, then `"$S/vx" onb-hand-check verilex check`. Stdout `check: 1 of 7 admitted drift-suspect; they always run` and ``  item-listed: its grouping decision does not match its seal: it was edited outside `verilex onboard`; onboard it again``. Run `"$S/vx" onb-hand-plan verilex plan 'store-open | item-stored apple | item-listed apple'`: `plan: skip 0, run 3; item-listed apple: drift-suspect: <same reason>`. Run `"$S/vx" onb-hand-again verilex onboard item-listed` (onboarded, `joins the vocabulary`), then `"$S/vx" onb-hand-clean verilex check`: `check: no drift (7 admitted)`.
-- **Defect drift.** Run `sed -i 's/^  dropped-add: {TALLY_DEFECT: drop-adds}$/&\n  lost-add: {TALLY_DEFECT: drop-adds}/' "$K/item-added.yaml"`, then `"$S/vx" onb-defect-claims verilex claims`: `item-added@<V1>`, the same version. Run `"$S/vx" onb-defect-check verilex check`: `check: 5 of 7 admitted drift-suspect; they always run`, with `  item-filed: claim item-added declares planted defect lost-add, which item-filed was never gated against`, the same for `item-stored`, and `  item-put: grouped claim item-added declares planted defect lost-add, which item-put was never compared under`, the same for `item-audit` and `item-keep`. Run `"$S/vx" onb-defect-again verilex onboard item-put`: onboarded again, matched mechanically. Its decision's `group_defects` now lists `lost-add` (`"$S/vx" onb-defect-group grep -A12 '^  item-put:' "$G"`). Restore with `command cp "$PWD/tests/fixtures/tally/.verilex/claims/item-added.yaml" "$K/"`; `"$S/vx" onb-defect-restored verilex check` prints `check: no drift (7 admitted)`.
+- **Defect drift.** Run `sed -i 's/^  dropped-add: {TALLY_DEFECT: drop-adds}$/&\n  lost-add: {TALLY_DEFECT: drop-adds}/' "$K/item-added.yaml"`, then `"$S/vx" onb-defect-claims verilex claims`: `item-added@<V1>`, the same version. Run `"$S/vx" onb-defect-check verilex check`: `check: 5 of 7 admitted drift-suspect; they always run`, with `  item-filed: claim item-added declares planted defect lost-add, which item-filed was never gated against`, the same for `item-stored`, and `  item-put: grouped claim item-added declares planted defect lost-add, which item-put was never compared under`, the same for `item-audit` and `item-keep`. Run `"$S/vx" onb-defect-again verilex onboard item-put`: onboarded again, matched mechanically. Its decision's `group_defects` now lists `lost-add` (`"$S/vx" onb-defect-group grep -A12 '^  item-put:' "$G"`). Restore with `command cp "$PWD/tests/fixtures/tally/.verilex/claims/item-added.yaml" "$K/"`; `"$S/vx" onb-defect-restored verilex check` prints `check: 1 of 7 admitted drift-suspect; they always run` and `  item-put: grouped claim item-added no longer declares planted defect lost-add, which item-put was compared under; onboard it again`, because `item-put` was judged under the defect the restore removed. Run `"$S/vx" onb-defect-reonboard verilex onboard item-put`, then `"$S/vx" onb-defect-clean verilex check` prints `check: no drift (7 admitted)`.
 - **Another product.** Run `sed -i 's/^project: tally$/project: tally-b/' "$S/tally/.verilex/config.yaml"`. Run `"$S/vx" onb-b-use-1 verilex run 'store-open | item-stored apple'` and `"$S/vx" onb-b-use-2 verilex run 'store-open | item-stored pear'` (two chains, so neither skips the other), then `"$S/vx" onb-b-item verilex onboard item-stored`: `onboarded item-stored for tally-b: it proves item-added@<V1>, and its correctness gate already holds`, with no record line. Run `"$S/vx" onb-b-uses grep -A16 '^  item-stored:' "$G"`: `uses:` lists `tally:` and `tally-b:`, two runs each. Run `"$S/vx" onb-b-again verilex onboard item-stored`: `onboarded item-stored already: it proves item-added@<V1> for tally-b, ...`. Restore with `sed -i 's/^project: tally-b$/project: tally/' "$S/tally/.verilex/config.yaml"`.
 - **New version.** Write a claim `item-held` like `item-kept` (sentence `A user's named item is held in the store.`) and two words `h1`, `h2` copied from `item-stored` that pin it; use each twice (`verilex run 'store-open | h1 pear'`). Onboard both (each `undecided`), then run `"$S/vx" onb-ver-answer verilex onboard h1 --same-as item-added`: `...; h2 moved with it`. Change the meaning: `sed -i "s/is held in the store\./is deleted from the store./" "$K/item-held.yaml"`, copy the new `item-held@<VH2>` from `verilex claims`, re-pin `h1` with `sed -i 's/^claim: item-held@.*/claim: item-held@<VH2>/' "$W/h1/word.md"` and use it twice (`verilex run 'store-open | h1 fig'`). Run `"$S/vx" onb-ver-again verilex onboard h1`: `undecided h1: claim item-held@<VH2> joins the vocabulary as a claim of its own for now; ...` with a `decide:` question, exit `0`. `h2`'s decision speaks only for the old version. Run `"$S/vx" onb-ver-index verilex index item-held`: `item-held@<VH2>`, its own entry. Remove `h1`, `h2` and `item-held.yaml` before the next step.
 - **Cross-repo.** Make a runbook repository: `mkdir -p "$S/runbooks/.cursor/skills" && command cp -r "$S/tally/.cursor/skills/verify-tally" "$S/runbooks/.cursor/skills/" && git -C "$S/runbooks" init -q && git -C "$S/runbooks" add -A && git -C "$S/runbooks" -c user.name=v -c user.email=v@example.invalid commit -qm runbooks`. Write a claim anchored there: `sed -e 's/^claim: item-added$/claim: item-remote/' -e 's|^  - ref: verify-tally/features/items.md#item-add$|&\n    repo: ../runbooks|' "$K/item-added.yaml" > "$K/item-remote.yaml"`, then `command cp -r "$W/item-stored" "$W/item-remote"` and `sed -i -e 's/^word: item-stored$/word: item-remote/' -e 's/^claim: item-added@/claim: item-remote@/' "$W/item-remote/word.md"`. Use it twice (`verilex run 'store-open | item-remote pear'`). Run `echo '- Remote probe' >> "$S/runbooks/.cursor/skills/verify-tally/features/items.md"`, then `"$S/vx" onb-remote-dirty verilex onboard item-remote`: stderr `verilex: refused: claim item-remote: .cursor/skills/verify-tally/features/items.md has uncommitted changes in ../runbooks; commit them, so the recorded commit holds what onboarding checks`, exit `2`. Run `git -C "$S/runbooks" checkout -q .`, then `"$S/vx" onb-remote verilex onboard item-remote`: `onboarded item-remote: variant of item-added@<V1> through claim item-remote, matched mechanically; caught dropped-add`. Run `"$S/vx" onb-remote-decision grep -A4 '^    sources:' "$G"` and `"$S/vx" onb-remote-head git -C "$S/runbooks" rev-parse HEAD`: the source shows `ref: verify-tally/features/items.md#item-add`, `repo: ../runbooks` (the repository has no `origin`) and `commit:` equal to that HEAD.
@@ -66,6 +67,73 @@ Preconditions:
 
 - **Two agents onboard at the same time.** Agents onboard their words as soon as each has two uses, so two onboardings can overlap. On a fresh session, run the default chain twice, then `for w in store-open item-stored item-listed; do "$S/vx" atk-onb-race-$w verilex onboard $w > "$S/onb-$w.out" 2>&1 & done; wait`. Safe result: each call is either onboarded, exit `0`, or refused, exit `2`, with `the grouping changed while <word> was onboarded, by another onboarding or answer; onboard it again`. `"$S/vx" atk-onb-race-check verilex check` reports only the onboarded words, with no drift. Onboarding each refused word again succeeds, and `check` then prints `check: no drift (3 admitted)`. Source: #35.
 - **A planted defect removed from a claim.** A claim owner deletes a planted defect that no longer applies, so the words gated against it were never re-judged. After `admit-all`, run `sed -i '/^  dropped-add: /d' "$S/tally/.verilex/claims/item-added.yaml"`, then `"$S/vx" atk-onb-defect-gone verilex check` and `"$S/vx" atk-onb-defect-gone-plan verilex plan 'store-open | item-stored apple | item-listed apple'`. Safe result: `item-stored` is drift-suspect for the removed defect, and the plan runs it live. Before #34, the word stayed admitted. Restore the claim from the fixture. Source: #34.
+- **Another trial's hidden process.** On Linux, onboarding runs up to four trials at once in one verilex process, and a product's `launch` leaves a hidden process for its instance, as an `ssh-agent` for git over ssh would. Files in `$S/hidden` order the steps, so the result does not depend on timing. On a fresh session, run `mkdir "$S/hidden"`, then append these lines to `$S/tally/.verilex/frame/launch`: under a planted defect, the launch waits until the healthy trial's word runs, then leaves the hidden process. With `HIDDEN_FORKS` set, that process forks a new hidden orphan once the healthy trial's word runs alone.
+
+  ```python
+  import ctypes, sys, time
+  out = Path(os.environ["HIDDEN_OUT"])
+  def wait_for(name):
+      for _ in range(500):
+          if (out / name).exists():
+              return
+          time.sleep(0.02)
+      sys.exit("launch: no " + name)
+  def hide(name):
+      os.setsid()
+      ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
+      (out / (name + ".tmp")).write_text(str(os.getpid()))
+      (out / (name + ".tmp")).rename(out / name)
+  if os.environ.get("TALLY_DEFECT"):
+      wait_for("word")
+      if os.fork() == 0:
+          hide("hidden")
+          if os.environ.get("HIDDEN_FORKS"):
+              for _ in range(1500):
+                  if (out / "alone").exists():
+                      if os.fork() == 0:
+                          if os.fork() == 0:
+                              hide("forked")
+                              time.sleep(30)
+                          os._exit(0)
+                      break
+                  time.sleep(0.02)
+          time.sleep(30)
+          os._exit(0)
+  ```
+
+  In `$W/store-open/run`, put these lines before its last `result("pass", ...)` line: the healthy trial's word waits until verilex adopted the hidden process (its `/proc` parent is the word's parent, the running verilex), so the launch that started it may still run, and with `HIDDEN_FORKS` set its solo re-run waits until the hidden process ended or forked.
+
+  ```python
+  import os, time
+  out = Path(os.environ["HIDDEN_OUT"])
+  trial = Path(os.environ["VERILEX_EVIDENCE"]).parts
+  if "01-healthy-store-open" in trial:
+      (out / "word").touch()
+      for _ in range(500):
+          try:
+              if open(f"/proc/{(out / 'hidden').read_text()}/stat").read().rsplit(")", 1)[1].split()[1] == str(os.getppid()):
+                  break
+          except FileNotFoundError:
+              pass
+          time.sleep(0.02)
+      else:
+          result("fail", preconditions_held=False, detail="verilex did not adopt the hidden process")
+  elif "01-healthy-store-open-alone" in trial and os.environ.get("HIDDEN_FORKS"):
+      (out / "alone").touch()
+      hidden = int((out / "hidden").read_text())
+      for _ in range(500):
+          try:
+              if (out / "forked").exists() or open(f"/proc/{hidden}/stat").read().rsplit(")", 1)[1].split()[0] == "Z":
+                  break
+          except FileNotFoundError:
+              break
+          time.sleep(0.02)
+  ```
+
+  Run the default chain twice with `HIDDEN_OUT="$S/hidden"` (`atk-onb-hidden-use-1`, `atk-onb-hidden-use-2`), then `HIDDEN_OUT="$S/hidden" "$S/vx" atk-onb-hidden verilex onboard store-open`, `"$S/vx" atk-onb-hidden-trials ls "$S/home/tally/onboarding/store-open/<id>/trials"` with the record id it printed, and `"$S/vx" atk-onb-hidden-first cat "$S/home/tally/onboarding/store-open/<id>/trials/01-healthy-store-open/run.json"`. Safe result: `onboarded store-open: claim store-opened@<V> joins the vocabulary; caught dirty-open`, exit `0`; the trials directory holds `01-healthy-store-open-alone` beside `01-healthy-store-open`, and the first record's `store-open` is `inconclusive` with `a process the word started did not stop`. `inconclusive store-open: trial healthy store-open was inconclusive: store-open: a process the word started did not stop` is broken. Kill the pids in `$S/hidden/hidden` and `$S/hidden/forked`, run `command rm -rf "$S/hidden"`, and restore `launch` and `store-open/run` from `"$PWD/tests/fixtures/tally/.verilex/"`. Source: the zero-trust review of #121 (A5, issue #135 S2) and of #138 (A5, issue #139 S4).
+- **Another trial's hidden process forks while the trial runs alone.** Repeat **Another trial's hidden process** on a fresh session with `HIDDEN_FORKS=1` beside every `HIDDEN_OUT="$S/hidden"`, under the labels `atk-onb-forks-use-1`, `atk-onb-forks-use-2`, `atk-onb-forks` and `atk-onb-forks-trials`. Then run `"$S/vx" atk-onb-forks-ls ls "$S/hidden"`. Safe result: the same onboarded line, exit `0`, and the trials directory holds `01-healthy-store-open-alone`; `$S/hidden` holds no `forked`, because verilex stopped the hidden process before the trial ran alone. `inconclusive store-open: trial healthy store-open was inconclusive: store-open: a process the word started did not stop` is broken. Clean up as there. Source: the zero-trust review of #138 (A4, issue #139 S1).
+- **Another trial's hidden process cannot be stopped.** verilex may be denied the signal that stops another trial's leftover helper, as across a credential change. This needs `strace` (for example `nix shell nixpkgs#strace`). Repeat **Another trial's hidden process forks while the trial runs alone** on a fresh session under the labels `atk-onb-denied-use-1`, `atk-onb-denied-use-2` and `atk-onb-denied-trials`, but run onboarding as `HIDDEN_OUT="$S/hidden" HIDDEN_FORKS=1 "$S/vx" atk-onb-denied strace -f -e trace=kill -e inject=kill:error=EPERM -o "$S/kill.txt" verilex onboard store-open`, so every `kill(2)` verilex sends fails with `EPERM`. Safe result: `inconclusive store-open: trial healthy store-open was inconclusive: store-open: a process the word started did not stop`, exit `2`; the trials directory holds no `01-healthy-store-open-alone`, and `$S/hidden` holds no `alone`, because no trial ran alone while the helper still ran. A `01-healthy-store-open-alone` directory is broken: the trial ran alone beside a helper that could still fork into it. Clean up as there. Source: the zero-trust review of #142 (issue #143).
+- **A word reports blocked with verilex's leftover text.** A word's own report must never pass for verilex's finding. On a fresh session, put these lines before the last `result("pass", ...)` line of `$W/store-open/run`: `import os` and `if "01-healthy-store-open" in Path(os.environ["VERILEX_EVIDENCE"]).parts: result("blocked", detail="a process the word started did not stop")`, the second on two lines. Run the default chain twice (`atk-onb-blocked-use-1`, `atk-onb-blocked-use-2`), then `"$S/vx" atk-onb-blocked verilex onboard store-open` and `"$S/vx" atk-onb-blocked-trials ls "$S/home/tally/onboarding/store-open/<id>/trials"`. Safe result: `inconclusive store-open: trial healthy store-open was inconclusive: store-open: a process the word started did not stop`, exit `2`, and the trials directory holds no `01-healthy-store-open-alone`. An onboarded line is broken: the word's own blocked report was run again and admitted. Restore `store-open/run` from `"$PWD/tests/fixtures/tally/.verilex/"` afterwards. Source: the zero-trust review of #138 (A3, issue #139 S2).
 - **Words onboarded on different inputs.** See [plan.md](plan.md) **Two words of one chain onboarded on different inputs**. Source: the review of #36 (S1).
 
 ## Gotchas

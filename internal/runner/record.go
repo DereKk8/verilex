@@ -2,7 +2,9 @@ package runner
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/DereKk8/verilex/internal/ledger"
 	"github.com/DereKk8/verilex/internal/ticket"
 	"github.com/DereKk8/verilex/internal/verdict"
+	"golang.org/x/sys/unix"
 )
 
 type Frame struct {
@@ -18,6 +21,22 @@ type Frame struct {
 	Exit     *int   `json:"exit"`
 	Evidence string `json:"evidence"`
 	Scan
+}
+
+// HeldLeak records the frame step whose late leak cleanup held before redacting it, so a retry
+// after an interruption still attributes the leak to that frame step even when its record was not
+// saved.
+type HeldLeak struct {
+	Run  string `json:"run"`
+	Step string `json:"step"`
+	Scan
+	// Digest is, on a Known entry, a digest of the frame step's evidence when cleanup first
+	// started; a cleanup that changed it since, such as an older verilex's redaction, makes the
+	// cause count as late.
+	Digest string `json:"digest,omitempty"`
+	// Over is, on a Held entry, the cause the frame step's record held when cleanup held this
+	// leak. A record that still holds it was not saved since, so the held leak is the newer one.
+	Over *Scan `json:"over,omitempty"`
 }
 
 // ClaimRunFormat is the claim-run JSON contract. A different value is a breaking change.
@@ -107,6 +126,9 @@ type WordRecord struct {
 	// ProvidesOnly marks a claim plan's step that ran only to provide a state another step
 	// requires: it proves no claim, and its verdict is no claim's verdict.
 	ProvidesOnly bool `json:"provides_only,omitempty"`
+	// lingered marks a word that verilex made inconclusive because a process did not stop (see
+	// Lingered); it is not recorded.
+	lingered bool
 }
 
 type Record struct {
@@ -128,7 +150,13 @@ type Record struct {
 	ContinuedBy string `json:"continued_by,omitempty"`
 	// History lists, in order, every word that has driven a kept instance, across the runs that
 	// continued it; `verilex run --continue` decides from it what the instance already proves.
-	History []ledger.Entry   `json:"history,omitempty"`
+	History []ledger.Entry `json:"history,omitempty"`
+	// Unrecorded holds, by slot, the passes a kept run proved until `verilex cleanup` ends it:
+	// they enter the ledger then, and only when the run is not inconclusive.
+	Unrecorded map[string]ledger.Entry `json:"unrecorded,omitempty"`
+	// Ledger is the ledger directory a kept run used, so `verilex cleanup` records Unrecorded
+	// there whatever VERILEX_LEDGER cleanup itself runs with.
+	Ledger  string           `json:"ledger,omitempty"`
 	Frame   []Frame          `json:"frame"`
 	Words   []WordRecord     `json:"words"`
 	Verdict *verdict.Verdict `json:"verdict"`
@@ -152,14 +180,32 @@ type Record struct {
 	Cleanup      string        `json:"cleanup"`
 	EvidenceKept *bool         `json:"evidence_kept,omitempty"`
 	Finished     string        `json:"finished,omitempty"`
+	// Late is the first leak `verilex cleanup` found in frame evidence after the run. Cleanup
+	// saves it, with the run inconclusive, before it redacts the secret, so a cleanup retried
+	// after an interruption still knows of the leak.
+	Late string `json:"late,omitempty"`
+	// Held records each frame step whose late leak cleanup held before redacting it, so a retry
+	// after a kill, a scan error or a failed kept-record save still records the leak on that frame.
+	Held []HeldLeak `json:"held,omitempty"`
+	// Known lists the causes the kept runs this run continues held on failed frame steps when
+	// this verilex first started to clean the run up, before any cleanup had run on it. A cleanup
+	// by an older verilex saved a late leak only on the kept run's frame step, so a retry counts a
+	// cause on a failed frame step as late unless it is known (see rescanFrames).
+	Known []HeldLeak `json:"known,omitempty"`
 }
 
+// StateHome is verilex's state directory: VERILEX_HOME when it is set, ~/.local/state/verilex otherwise.
+// It is absolute, so the paths a run record keeps name the same files from any working directory.
 func StateHome() string {
-	if home := os.Getenv("VERILEX_HOME"); home != "" {
-		return home
+	home := os.Getenv("VERILEX_HOME")
+	if home == "" {
+		user, _ := os.UserHomeDir()
+		home = filepath.Join(user, ".local", "state", "verilex")
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "state", "verilex")
+	if abs, err := filepath.Abs(home); err == nil {
+		home = abs
+	}
+	return home
 }
 
 func RunsDir(project dictionary.Project) string {
@@ -179,20 +225,50 @@ func LedgerDir(project dictionary.Project) string {
 }
 
 func Save(dir string, record *Record) error {
+	d, err := openDir(dir)
+	if err != nil {
+		return err
+	}
+	defer d.close()
+	return saveIn(d, record)
+}
+
+// saveFault, when set, can fail a save before it writes anything. Only the test build sets it
+// (faults.go), because nothing a word or a test can plant makes a save fail.
+var saveFault func(dir string) error
+
+func saveIn(dir *dirFD, record *Record) error {
+	if saveFault != nil {
+		if err := saveFault(dir.path); err != nil {
+			return err
+		}
+	}
+	// A word may have planted a directory at the record, which a rename cannot replace. A link or
+	// any other entry there is replaced by the rename itself, never opened or written through.
+	if st, err := dir.lstat("run.json"); err == nil && uint32(st.Mode)&unix.S_IFMT == unix.S_IFDIR {
+		if err = dir.removeAll("run.json"); err != nil {
+			return err
+		}
+	}
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, "run.json.tmp")
-	if err = os.WriteFile(tmp, append(data, '\n'), 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filepath.Join(dir, "run.json"))
+	return dir.swapFile("run.json", append(data, '\n'), 0600)
 }
 
 func ReadRecord(path string) (Record, error) {
+	d, err := openDir(filepath.Dir(path))
+	if err != nil {
+		return Record{}, err
+	}
+	defer d.close()
+	return readRecordIn(d, filepath.Base(path))
+}
+
+func readRecordIn(dir *dirFD, name string) (Record, error) {
 	var record Record
-	data, err := os.ReadFile(path)
+	data, err := dir.readFileNoFollow(name)
 	if err != nil {
 		return record, err
 	}
@@ -210,14 +286,48 @@ func ReadRecord(path string) (Record, error) {
 }
 
 func LoadRuns(project dictionary.Project) ([]Record, error) {
-	paths, err := filepath.Glob(filepath.Join(RunsDir(project), "*", "run.json"))
+	runsDir, err := openDir(RunsDir(project))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return []Record{}, nil
+		}
+		return nil, err
+	}
+	defer runsDir.close()
+	entries, err := runsDir.readDir()
 	if err != nil {
 		return nil, err
 	}
 	records := []Record{}
-	for _, path := range paths {
-		r, err := ReadRecord(path)
+	for _, entry := range entries {
+		name := entry.Name()
+		st, err := runsDir.lstat(name)
 		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		kind := uint32(st.Mode) & unix.S_IFMT
+		if kind == unix.S_IFLNK {
+			return nil, &fs.PathError{Op: "open", Path: filepath.Join(runsDir.path, name), Err: errLink}
+		}
+		if kind != unix.S_IFDIR {
+			continue
+		}
+		runDir, err := runsDir.openSubdir(name)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		r, err := readRecordIn(runDir, "run.json")
+		runDir.close()
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
 			return nil, err
 		}
 		records = append(records, r)

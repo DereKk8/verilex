@@ -4,15 +4,15 @@
 set -euo pipefail
 skill="$(cd "$(dirname "$0")/.." && pwd -P)"
 repo="$(git -C "$skill" rev-parse --show-toplevel)"
-bin=""
+bin="" pinned=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --bin) [ $# -ge 2 ] || { echo "launch: --bin needs a path" >&2; exit 2; }; bin="$2"; shift 2 ;;
-    --bin=*) bin="${1#--bin=}"; shift ;;
+    --bin) [ $# -ge 2 ] || { echo "launch: --bin needs a path" >&2; exit 2; }; bin="$2" pinned=1; shift 2 ;;
+    --bin=*) bin="${1#--bin=}" pinned=1; shift ;;
     *) echo "usage: launch [--bin PATH]" >&2; exit 2 ;;
   esac
 done
-if [ -n "$bin" ] && { [ ! -f "$bin" ] || [ ! -x "$bin" ]; }; then
+if [ -n "$pinned" ] && { [ ! -f "$bin" ] || [ ! -x "$bin" ]; }; then
   echo "launch: $bin is not an executable file" >&2; exit 2
 fi
 worker="$("$skill/scripts/worker-id")" || exit 2
@@ -20,8 +20,10 @@ tmp="${TMPDIR:-/tmp}"
 S="$(mktemp -d "$tmp/verify-verilex.XXXXXX")"
 id="$(basename "$S")"
 evidence="$tmp/verify-verilex-evidence/$id"
+# A failed build or copy leaves no half-made session that cleanup would refuse to remove.
+trap 'rm -rf "$S" "$evidence"' ERR
 mkdir -p "$S/bin" "$S/home" "$S/stores" "$S/config" "$evidence"
-if [ -n "$bin" ]; then
+if [ -n "$pinned" ]; then
   source_desc="$(cd "$(dirname "$bin")" && pwd -P)/$(basename "$bin")"
   cp "$bin" "$S/bin/verilex"
 else
@@ -46,6 +48,7 @@ exec "$skill/scripts/capture" "$S" "\$@"
 VX
 chmod +x "$S/vx"
 cp "$S/session" "$evidence/session"
+trap - ERR
 echo "session: $S"
 echo "binary: $source_desc ($sha)"
 echo "evidence: $evidence"

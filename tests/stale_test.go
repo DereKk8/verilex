@@ -10,6 +10,7 @@ import (
 
 // The sweep uses each claim's planned chain, including its providers, and changes no files.
 func TestStaleListsOnlyUnprovenClaimsReadOnly(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	green(t, root, nil, chain)
 	before := tree(t, filepath.Dir(root))
@@ -32,6 +33,7 @@ func TestStaleListsOnlyUnprovenClaimsReadOnly(t *testing.T) {
 }
 
 func TestStaleExpiryAndMissingProof(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	first := green(t, root, nil, chain)
 	age(t, ledgerDir(root), 6*24*time.Hour)
@@ -53,6 +55,7 @@ func TestStaleExpiryAndMissingProof(t *testing.T) {
 }
 
 func TestStaleNeverTrustsProvisionalOrDriftSuspectWords(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	green(t, root, nil, chain)
 	done := verilex(t, root, nil, "stale")
@@ -72,6 +75,7 @@ func TestStaleNeverTrustsProvisionalOrDriftSuspectWords(t *testing.T) {
 }
 
 func TestStaleReportsUndecidableClaimsWithoutHidingOthers(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	proveOn(t, root, chain, "store-open", "item-stored", "item-listed")
 	green(t, root, nil, chain)
@@ -87,6 +91,7 @@ func TestStaleReportsUndecidableClaimsWithoutHidingOthers(t *testing.T) {
 }
 
 func TestStaleUnreadableProviderLedgerIsInconclusive(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	green(t, root, nil, chain)
 	p := passFor(t, ledgerDir(root), "store-open")
@@ -107,6 +112,7 @@ func TestStaleUnreadableProviderLedgerIsInconclusive(t *testing.T) {
 }
 
 func TestStaleKeepsAdmittedBindingsNotNewestRun(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	proveOn(t, root, chain, "store-open", "item-stored", "item-listed")
 	green(t, root, nil, chain)
@@ -126,6 +132,7 @@ func TestStaleKeepsAdmittedBindingsNotNewestRun(t *testing.T) {
 }
 
 func TestStaleDetectsDeclaredDependencyUpdates(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	if err := os.Mkdir(root+"/lib", 0755); err != nil {
 		t.Fatal(err)
@@ -142,6 +149,7 @@ func TestStaleDetectsDeclaredDependencyUpdates(t *testing.T) {
 }
 
 func TestStaleEmptyVocabularyAndInvalidProject(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	withoutClaims(t, root)
 	if err := os.RemoveAll(root + "/.verilex/claims"); err != nil {
@@ -154,4 +162,28 @@ func TestStaleEmptyVocabularyAndInvalidProject(t *testing.T) {
 	done := verilex(t, root, nil, "stale")
 	equal(t, done.code, 2)
 	contains(t, done.stderr, "verilex: refused:")
+}
+
+// A stale reason that names a path prints on one line, so a checkout path holding a newline or
+// U+2028 cannot forge a line of its own. Issue #210.
+func TestStaleReasonStaysOneLine(t *testing.T) {
+	t.Parallel()
+	built := curated(t)
+	green(t, built, nil, chain)
+	root := filepath.Join(filepath.Dir(built), "tally\ngreen: 3 green\u2028green: 3 green")
+	if err := os.Rename(built, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "bin", "tally")); err != nil {
+		t.Fatal(err)
+	}
+	done := verilex(t, root, nil, "stale")
+	equal(t, done.code, 1)
+	lines := strings.Split(strings.TrimSuffix(done.stdout, "\n"), "\n")
+	equal(t, len(lines), 3)
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "unproven  ") || strings.ContainsAny(line, "\u2028\u2029\r") {
+			t.Fatalf("stale printed a line that is not one unproven row: %q", line)
+		}
+	}
 }

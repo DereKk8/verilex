@@ -10,10 +10,13 @@ import (
 	"time"
 )
 
-// A closed terminal sends SIGHUP twice; the launcher still leaves no run directory behind.
+// A closed terminal sends SIGHUP twice; the launcher drops every SIGHUP after the first until it
+// exits, so it still cleans up and leaves no run directory behind.
 func TestHangupTwiceLeavesNoRunDirectory(t *testing.T) {
+	t.Parallel()
 	for _, sig := range []syscall.Signal{syscall.SIGHUP} {
 		t.Run(sig.String(), func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			fake := writeFake(t, dir, fakeFiles{run: claimRun("green", "r1", []string{"store-opened"}, nil), ticket: ticketJSON("stub", "stub")})
 			brain := writeBrain(t, dir, holdBrain+"verilex run --json --named store-opened\n")
@@ -45,10 +48,17 @@ func TestHangupTwiceLeavesNoRunDirectory(t *testing.T) {
 			cmd.Process.Signal(sig)
 			time.Sleep(time.Millisecond)
 			cmd.Process.Signal(sig)
-			select {
-			case <-exited:
-			case <-time.After(10 * time.Second):
-				t.Fatal("the launcher did not end after the signal")
+			// More SIGHUPs while the launcher cleans up must not end it either.
+			var ended bool
+			for deadline := time.After(10 * time.Second); !ended; {
+				select {
+				case <-exited:
+					ended = true
+				case <-deadline:
+					t.Fatal("the launcher did not end after the signal")
+				case <-time.After(time.Millisecond):
+					cmd.Process.Signal(sig)
+				}
 			}
 			if code := cmd.ProcessState.ExitCode(); code != 2 {
 				t.Fatalf("exit %d, want 2\nstderr: %s", code, stderr.String())

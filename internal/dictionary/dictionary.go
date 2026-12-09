@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"unicode"
 
 	"github.com/dlclark/regexp2"
@@ -113,10 +112,6 @@ func ChainStep(name string, argv []string) (string, error) {
 	return strings.Join(tokens, " "), nil
 }
 
-func Executable(path string) bool {
-	return syscall.Access(path, 1) == nil
-}
-
 func FindProject(start string) (Project, error) {
 	for root := start; ; root = filepath.Dir(root) {
 		config := filepath.Join(root, ".verilex", "config.yaml")
@@ -150,7 +145,9 @@ func FindProject(start string) (Project, error) {
 				}
 			}
 			for _, step := range frameSteps {
-				if !Executable(p.Frame(step)) {
+				if ok, err := Executable(p.Frame(step)); err != nil {
+					return Project{}, err
+				} else if !ok {
 					return Project{}, fmt.Errorf("missing executable frame step %s", p.Frame(step))
 				}
 			}
@@ -210,7 +207,9 @@ func loadWord(path string, claims map[string]Claim) (Word, error) {
 	if !ok || name != filepath.Base(path) {
 		return Word{}, fmt.Errorf("%s: 'word' must equal the directory name %s", file, quote(filepath.Base(path)))
 	}
-	if !Executable(filepath.Join(path, "run")) {
+	if ok, err := Executable(filepath.Join(path, "run")); err != nil {
+		return Word{}, fmt.Errorf("%s: %w", path, err)
+	} else if !ok {
 		return Word{}, fmt.Errorf("%s: missing executable 'run'", path)
 	}
 	w := Word{Name: name, Path: path, Timeout: 1800}

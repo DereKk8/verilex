@@ -8,6 +8,7 @@ go build -o verilex ./cmd/verilex
 
 The Go behavior tests drive the compiled CLI against tally. The sample product and its words
 use Python 3, so tests require `python3` and a POSIX shell. The verilex core does not require Python.
+The tests build the CLI with the `verilexfaults` tag, whose only effect is that `VERILEX_FAULT_SAVE=<run directory>` fails every record save there, as a full disk would; a build without the tag has no such variable.
 The launcher's tests (`cd agent && go test ./...`) run each brain in the [sandbox](sandbox.md), so they
 also need `bwrap` on Linux or `sandbox-exec` on macOS.
 
@@ -24,6 +25,20 @@ on a scratch tally, each claim anchored on a `verify-verilex` sub-feature. A kno
 on a red or inconclusive run and on drift. Onboard a changed canary word with that pinned build.
 Its `canary-guards` step (`scripts/canary-guards`) replays known attacks on the canary step, each on a scratch
 copy of the checkout, and each must fail it.
+
+Its `secrets` step scans each commit a branch adds over `origin/main` with a pinned
+[gitleaks](https://github.com/gitleaks/gitleaks), and fails on a secret literal: gitleaks' default rules, plus
+the rules in `.gitleaks.toml` for a quoted literal under a secret-named key, alone, as any item of a list on the
+key's line, or as a `- item` of a block list added with its key, with no unchanged line between them, such as
+`secret_patterns`; a quote may be escaped, as in YAML inside a Go string. The step does not catch a block list
+built from joined line strings (Go `strings.Join`, Python `'\n'.join`), a concatenated string line that starts
+with `+`, or a part of a Go raw string; [#222](https://github.com/DereKk8/verilex/issues/222) tracks widening
+the rules. A merge of more than two parents is
+refused, and a git error or a killed git fails the step. A test that needs a made-up secret builds it at run time from parts, with `fakeSecret` in
+`tests/`, so no commit holds it whole. The step ignores `gitleaks:allow` comments and refuses a
+`.gitleaksignore`: an exception goes in `.gitleaks.toml`, with the reason its match is no secret.
+Its `secrets-check` step (`scripts/secrets-check`) runs the scan on scratch repositories: each made-up secret
+must fail it, and each joined one must pass.
 
 ## How verilex is tested
 
@@ -65,4 +80,4 @@ Plans are personal. The server listens on `127.0.0.1` and answers only requests 
 
 ### The module
 
-`site/` is a Go module of its own, outside the workspace in `go.work`, so the verilex core and the launcher keep no dependencies. `scripts/docs` builds it with `GOWORK=off`. Because it is a server, its `go.mod` requires Go 1.27.3, the first release with that line's `net/http`, `crypto/tls` and `crypto/x509` fixes; the `go` command downloads it when yours is older, unless `GOTOOLCHAIN=local` is set. `scripts/ci site` vets and tests it and checks the docs; CI runs that step with `lint`.
+`site/` is a Go module of its own, outside the workspace in `go.work`, so the verilex core and the launcher keep no dependencies. `scripts/docs` builds it with `GOWORK=off`. Because it is a server, its `go.mod` requires Go 1.27.4, the first release with that line's `net/http`, `crypto/tls` and `crypto/x509` fixes; the `go` command downloads it when yours is older, unless `GOTOOLCHAIN=local` is set. `scripts/ci site` vets and tests it and checks the docs; CI runs that step with `lint`.

@@ -12,6 +12,7 @@ import (
 
 // A launcher started under nohup keeps SIGHUP ignored: a closed terminal does not end its run.
 func TestNohupRunSurvivesHangup(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fake := writeFake(t, dir, fakeFiles{run: claimRun("green", "r1", []string{"store-opened"}, nil), ticket: ticketJSON("stub", "stub")})
 	brain := writeBrain(t, dir, holdBrain+"verilex run --json --named store-opened\n")
@@ -41,7 +42,7 @@ func TestNohupRunSurvivesHangup(t *testing.T) {
 	}
 	cmd.Process.Signal(syscall.SIGHUP)
 	time.Sleep(100 * time.Millisecond)
-	if err = os.WriteFile(filepath.Join(filepath.Dir(hold[0]), "release"), nil, 0o600); err != nil {
+	if err = writeNoFork(filepath.Join(filepath.Dir(hold[0]), "release"), nil, 0o600); err != nil {
 		<-exited
 		t.Fatalf("the hangup ended the run: exit %d\nstderr: %s", cmd.ProcessState.ExitCode(), stderr.String())
 	}

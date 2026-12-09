@@ -1,9 +1,13 @@
 package index
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
 	"github.com/DereKk8/verilex/internal/featuremap"
@@ -44,7 +48,7 @@ func (ix Index) touchOf(p dictionary.Project, raw []string) touch {
 	for i, item := range raw {
 		kind, value := classifyChange(item)
 		if kind == "path" {
-			path := resolve(value)
+			path := resolve(p.Root, value)
 			paths = append(paths, path)
 			pathAt = append(pathAt, i)
 			shown := path
@@ -299,4 +303,38 @@ func hexOnly(s string) bool {
 		}
 	}
 	return true
+}
+
+// relativeUnmapped names the relative paths of a diff that hit nothing, and the root they were
+// read from, so a path given from another base, such as a repository root above the project,
+// shows why it hit nothing. It names at most three, quoting one that is empty or holds a control
+// character, so no path can print a line of its own. It is empty when no such path is unmapped.
+func relativeUnmapped(root string, unmapped []string) string {
+	var paths []string
+	for _, item := range unmapped {
+		if kind, value := classifyChange(item); kind == "path" && !filepath.IsAbs(value) {
+			paths = append(paths, shown(item))
+		}
+	}
+	if len(paths) == 0 {
+		return ""
+	}
+	verb := "maps"
+	if len(paths) > 1 {
+		verb = "map"
+	}
+	named := strings.Join(paths[:min(len(paths), 3)], ", ")
+	if len(paths) > 3 {
+		named = fmt.Sprintf("%s and %d more", named, len(paths)-3)
+	}
+	return " (" + named + " " + verb + " to nothing; relative --changed paths are read from the project root " + shown(root) + ")"
+}
+
+// shown quotes a path that is empty, is not UTF-8, or holds a character that is not printable,
+// such as a control character or a Unicode line separator, so no path prints a line of its own.
+func shown(path string) string {
+	if path == "" || !utf8.ValidString(path) || strings.ContainsFunc(path, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return strconv.Quote(path)
+	}
+	return path
 }

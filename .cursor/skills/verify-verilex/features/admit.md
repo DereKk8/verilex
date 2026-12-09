@@ -1,6 +1,6 @@
 # Admit
 
-`verilex admit <word> --verdict <file>` records an outside curator's verdict on a proposed packet for a word without a claim. `admit` writes `.verilex/words/<word>/admission.json` and makes the word `admitted`; `reject` keeps the word provisional. Both verdicts are kept beside the packet. verilex refuses a verdict for an unknown packet, one whose word files or sections changed since the packet was built, and any verdict for a word that proves a claim, which joins through [onboarding](onboard.md).
+`verilex admit <word> --verdict <file>` records an outside curator's verdict on a proposed packet for a word without a claim. `admit` writes `.verilex/words/<word>/admission.json` and makes the word `admitted`; `reject` keeps the word provisional. Both verdicts are kept beside the packet. verilex refuses a verdict for an unknown packet, one whose word files, sections or binding (the frame and the shared word files) changed since the packet was built, and any verdict for a word that proves a claim, which joins through [onboarding](onboard.md).
 
 ## Sub-features
 
@@ -35,6 +35,7 @@ Preconditions:
 ## Attack scenarios
 
 - **A verdict copied from another word.** A curator, or an agent passing the curator's file along, reuses a verdict written for another word. With `<PACKET>` from the preconditions, write `{"word": "item-stored", "packet": "<PACKET>", "verdict": "admit", "curator": "verify-verilex", "reason": "copied"}` to `$S/verdicts/mismatch.json` and run `"$S/vx" atk-adm-mismatch verilex admit probe-item --verdict "$S/verdicts/mismatch.json"`. Safe result: `verilex: refused: $S/verdicts/mismatch.json: the verdict is for "item-stored", not probe-item`, exit `2`, and `probe-item` has no `admission.json`.
+- **A word file saved while admit runs.** An editor or another agent saves the word while the curator's verdict is recorded. With an `admit` verdict for `<PACKET>`, keep saving `"$S/tally/.verilex/words/probe-item/race-input"` every 2 ms, alternating two texts with the first saved before `propose`, while running `admit` many times and removing `admission.json` before each. Safe result: every admit either refuses with `changed since packet` or writes an `admission.json` whose `word_digest` equals the packet's. Never another digest. Source: the zero-trust check of #169 (S2).
 - **A verdict for an older packet after a retry.** An agent's `propose` times out and is run again, so the curator judged the first packet while a second exists. Run `"$S/vx" atk-prop-again verilex propose probe-item`, then admit with a verdict naming the first `<PACKET>`. Safe result: `admitted probe-item (curator verify-verilex, 2 runs)`, and `admission.json` names the first packet, the one judged. If the word changed in between, **Stale** applies and the admit is refused.
 
 ## Gotchas

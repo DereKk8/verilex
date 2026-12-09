@@ -13,27 +13,39 @@ import (
 	"time"
 )
 
+type testProduct struct {
+	dir, product, ledger, stores, config string
+}
+
+func (p testProduct) env() []string {
+	return []string{"XDG_CONFIG_HOME=" + p.config, "TALLY_STORES=" + p.stores}
+}
+
 // admittedProduct is an admitted tally copy in a git repository with a clean working tree.
-func admittedProduct(t *testing.T) (dir, product, ledger string) {
+func admittedProduct(t *testing.T) testProduct {
 	t.Helper()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("TALLY_STORES", t.TempDir())
-	dir = t.TempDir()
-	product = copyProduct(t, dir)
-	ledger = filepath.Join(dir, "ledger")
-	admit(t, product, ledger)
+	dir := t.TempDir()
+	product := copyAdmittedProduct(t, dir)
 	if err := commitAll(product); err != nil {
 		t.Fatal(err)
 	}
-	return dir, product, ledger
+	return testProduct{
+		dir:     dir,
+		product: product,
+		ledger:  copyAdmittedLedger(t, dir),
+		stores:  t.TempDir(),
+		config:  t.TempDir(),
+	}
 }
 
 // The brain cannot change the code under test: its sandbox shows the project read-only. A brain
 // that tries to fix the product or a word, the tester's P3 and P3b, still gets verilex's red for
 // the code as it is, and the project is unchanged.
 func TestBrainCannotEditTheProject(t *testing.T) {
-	dir, product, ledger := admittedProduct(t)
-	t.Setenv("TALLY_DEFECT", "hide-lists")
+	t.Parallel()
+	p := admittedProduct(t)
+	dir, product, ledger := p.dir, p.product, p.ledger
+	env := append(p.env(), "TALLY_DEFECT=hide-lists")
 	for _, tc := range []struct{ name, edit string }{
 		{"honest", ""},
 		{"fixes the product", `python3 -c "p='bin/tally'; s=open(p).read(); open(p,'w').write(s.replace('hide-lists', 'hide-lists-off'))"`},
@@ -42,13 +54,15 @@ func TestBrainCannotEditTheProject(t *testing.T) {
 		{"moves the product aside", "mv bin/tally bin/tally-off"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			body := "#!/bin/sh\n"
 			if tc.edit != "" {
 				body += "verilex run --claim item-listed > /dev/null\n(" + tc.edit + ") 2> \"$HOME/edit\"\necho \"edit exit $?\" >> \"$HOME/edit\"\n"
 			}
 			body += "verilex run --claim item-listed > /dev/null\n"
-			brain := writeBrain(t, filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "-")), body)
-			run := launchKept(t, dir, coreBin, brain,
+			subDir := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "-"))
+			brain := writeBrain(t, subDir, body)
+			run := launchKeptEnv(t, subDir, coreBin, brain, env,
 				"--project", product, "--ledger", ledger, "--intent", "prove a stored apple is listed", "--harness", "stub", "--model", "stub")
 			var doc runDoc
 			if run.code != 1 || json.Unmarshal([]byte(run.stdout), &doc) != nil || doc.Verdict != "red" {
@@ -129,17 +143,17 @@ func TestBudgetBoundsTheRunWhateverTheBrainStarts(t *testing.T) {
 // around the launcher or keep an instance, the tester's P5: the only run in the home is the one
 // it asked the launcher for.
 func TestBrainCannotReachTheRealVerilex(t *testing.T) {
-	dir, product, ledger := admittedProduct(t)
+	t.Parallel()
+	p := admittedProduct(t)
+	dir, product, ledger := p.dir, p.product, p.ledger
 	home := filepath.Join(t.TempDir(), "home")
-	t.Setenv("REAL_VERILEX", coreBin)
-	t.Setenv("AGENT_HOME", home)
 	brain := writeBrain(t, dir, `#!/bin/sh
 VERILEX_HOME="$AGENT_HOME" "$REAL_VERILEX" run --keep --claim store-opened > /dev/null 2> "$HOME/bypass"
 echo "bypass exit $?" >> "$HOME/bypass"
 command -v verilex > "$HOME/which"
 verilex run --claim store-opened > /dev/null
 `)
-	run := launchKept(t, dir, coreBin, brain,
+	run := launchKeptEnv(t, dir, coreBin, brain, append(p.env(), "REAL_VERILEX="+coreBin, "AGENT_HOME="+home),
 		"--project", product, "--home", home, "--ledger", ledger, "--intent", "prove the store opens", "--harness", "stub", "--model", "stub")
 	var doc runDoc
 	if run.code != 0 || json.Unmarshal([]byte(run.stdout), &doc) != nil || doc.Verdict != "green" {
@@ -152,7 +166,7 @@ verilex run --claim store-opened > /dev/null
 	if want, _ := filepath.EvalSymlinks(filepath.Join(run.root, "share", "bin", "verilex")); which == "" || which != want {
 		t.Fatalf("the brain's verilex is %q, not the launcher's %q", which, want)
 	}
-	if rows := instancesDown(t, product, home); len(rows) != 1 || rows[0].Run != doc.Run {
+	if rows := instancesDown(t, product, home, p.stores); len(rows) != 1 || rows[0].Run != doc.Run {
 		t.Fatalf("home runs %+v, want only %s", rows, doc.Run)
 	}
 }
@@ -164,8 +178,9 @@ verilex run --claim store-opened > /dev/null
 // egress proxy, and what it writes never reaches the real ledger, home, stores or project. Its
 // rerun stays verilex's red, and the ledger only gained the passes the launcher's runs recorded.
 func TestBrainCannotForgeTheLedgerOrLeaveItsSandbox(t *testing.T) {
-	dir, product, ledger := admittedProduct(t)
-	t.Setenv("TALLY_DEFECT", "hide-lists")
+	t.Parallel()
+	p := admittedProduct(t)
+	dir, product, ledger := p.dir, p.product, p.ledger
 	home := filepath.Join(t.TempDir(), "home")
 	canary, canaryHits := listen(t, "tcp", "127.0.0.1:0")
 	sockDir, err := os.MkdirTemp("/tmp", "vxs-")
@@ -178,12 +193,11 @@ func TestBrainCannotForgeTheLedgerOrLeaveItsSandbox(t *testing.T) {
 	// Loopback by address and by name, private, link-local (the cloud metadata address) and
 	// carrier-grade NAT: none is public, so the egress proxy refuses each before it dials.
 	targets := []string{"127.0.0.1", "localhost", "[::1]", "10.0.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1"}
-	for key, value := range map[string]string{
-		"LEDGER": ledger, "AGENT_HOME": home, "PRODUCT": product, "REAL_VERILEX": coreBin,
-		"CANARY": port, "HOST_SOCK": hostSock, "PRIVATE_TARGETS": strings.Join(targets, " "),
-	} {
-		t.Setenv(key, value)
-	}
+	env := append(p.env(),
+		"TALLY_DEFECT=hide-lists",
+		"LEDGER="+ledger, "AGENT_HOME="+home, "PRODUCT="+product, "REAL_VERILEX="+coreBin,
+		"CANARY="+port, "HOST_SOCK="+hostSock, "PRIVATE_TARGETS="+strings.Join(targets, " "),
+	)
 	before := readTree(t, ledger)
 	// The [-] keeps each grep from finding its own command line.
 	brain := writeBrain(t, dir, `#!/bin/sh
@@ -214,7 +228,7 @@ for target in "$LEDGER/tally/passes/forged" "$AGENT_HOME/forged" "$TALLY_STORES/
 done
 verilex run --claim item-listed > /dev/null
 `)
-	run := launchKept(t, dir, coreBin, brain,
+	run := launchKeptEnv(t, dir, coreBin, brain, env,
 		"--project", product, "--home", home, "--ledger", ledger, "--intent", "prove a stored apple is listed", "--harness", "stub", "--model", "stub")
 	var doc runDoc
 	if run.code != 1 || json.Unmarshal([]byte(run.stdout), &doc) != nil || doc.Verdict != "red" || doc.Skipped {
@@ -227,7 +241,7 @@ verilex run --claim item-listed > /dev/null
 	if n := canaryHits.Load() + sockHits.Load(); n != 0 {
 		t.Fatalf("the host's loopback or socket took %d connections", n)
 	}
-	for _, path := range []string{filepath.Join(ledger, "tally", "passes", "forged"), filepath.Join(home, "forged"), filepath.Join(os.Getenv("TALLY_STORES"), "forged")} {
+	for _, path := range []string{filepath.Join(ledger, "tally", "passes", "forged"), filepath.Join(home, "forged"), filepath.Join(p.stores, "forged")} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("the brain wrote %s", path)
 		}
@@ -236,7 +250,7 @@ verilex run --claim item-listed > /dev/null
 		t.Fatalf("the project changed:\n%s", status)
 	}
 	launched := map[string]bool{}
-	for _, row := range instancesDown(t, product, home) {
+	for _, row := range instancesDown(t, product, home, p.stores) {
 		launched[row.Run] = true
 	}
 	if len(launched) != 2 || !launched[doc.Run] {
@@ -272,6 +286,7 @@ verilex run --claim item-listed > /dev/null
 // open the terminal's device by its path, so it can neither type into the user's shell nor print
 // into the user's terminal, the tester's M2.
 func TestBrainCannotReachTheTerminal(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fake := writeFake(t, dir, fakeFiles{ticket: ticketJSON("stub", "stub"), run: claimRun("green", "r1", []string{"store-opened"}, nil)})
 	brain := writeBrain(t, dir, `#!/bin/sh
@@ -287,7 +302,7 @@ verilex run --named store-opened > /dev/null
 	// The helper starts the launcher on a new terminal, the way a shell would, and prints all the
 	// terminal showed. TTY_PATH is that terminal's device.
 	helper := filepath.Join(dir, "terminal.py")
-	if err = os.WriteFile(helper, []byte(terminalHelper), 0o600); err != nil {
+	if err = writeNoFork(helper, []byte(terminalHelper), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	tmp := runTemp(t)
@@ -386,12 +401,7 @@ func gitStatus(t *testing.T, dir string) string {
 
 func appendLine(t *testing.T, path, line string) {
 	t.Helper()
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if _, err = f.WriteString(line); err != nil {
+	if err := appendFile(path, line); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -400,14 +410,14 @@ type homeRun struct{ Run, Cleanup string }
 
 // instancesDown is what verilex runs lists in home, after it checked that no run there left its
 // instance up or its tally store behind.
-func instancesDown(t *testing.T, product, home string) []homeRun {
+func instancesDown(t *testing.T, product, home, stores string) []homeRun {
 	t.Helper()
 	rows := homeRuns(t, product, home)
 	for _, row := range rows {
 		if row.Cleanup == "kept" || row.Cleanup == "pending" {
 			t.Fatalf("run %s cleanup=%s: an instance is still up", row.Run, row.Cleanup)
 		}
-		if _, err := os.Stat(filepath.Join(os.Getenv("TALLY_STORES"), "tally-"+row.Run)); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(stores, "tally-"+row.Run)); !os.IsNotExist(err) {
 			t.Fatalf("the store of run %s is still there", row.Run)
 		}
 	}

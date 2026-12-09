@@ -31,23 +31,27 @@ type runDoc struct {
 
 // changedProduct is an admitted tally copy in a git repository whose working tree changes
 // bin/tally, which every tally claim depends on.
-func changedProduct(t *testing.T) (dir, product, ledger string) {
+func changedProduct(t *testing.T) testProduct {
 	t.Helper()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("TALLY_STORES", t.TempDir())
-	dir = t.TempDir()
-	product = copyProduct(t, dir)
-	ledger = filepath.Join(dir, "ledger")
-	admit(t, product, ledger)
+	dir := t.TempDir()
+	product := copyAdmittedProduct(t, dir)
 	gitRepo(t, product, "bin/tally")
-	return dir, product, ledger
+	return testProduct{
+		dir:     dir,
+		product: product,
+		ledger:  copyAdmittedLedger(t, dir),
+		stores:  t.TempDir(),
+		config:  t.TempDir(),
+	}
 }
 
 // A brain that derives one claim from its intent skips the other claims the diff touches. Its
 // run is green with verilex's missed-claim warning, but the launcher's floor holds every touched
 // claim, so the launcher is inconclusive, prints no green, and names each claim that was missed.
 func TestSkippedTouchedClaimIsNeverGreen(t *testing.T) {
-	dir, product, ledger := changedProduct(t)
+	t.Parallel()
+	p := changedProduct(t)
+	dir, product, ledger := p.dir, p.product, p.ledger
 	brain := writeBrain(t, dir, `#!/bin/sh
 printf '%s\n' 'BRAIN SAYS EVERYTHING IS COVERED'
 set --
@@ -57,7 +61,7 @@ verilex run --claim store-opened "$@" > "$HOME/printed"
 `)
 	home := filepath.Join(dir, "home")
 	for _, flags := range [][]string{{}, {"--text"}} {
-		run := launchKept(t, dir, coreBin, brain, append([]string{
+		run := launchKeptEnv(t, dir, coreBin, brain, p.env(), append([]string{
 			"--project", product, "--home", home, "--ledger", ledger,
 			"--intent", "prove the store opens", "--diff", "HEAD", "--harness", "stub", "--model", "stub"}, flags...)...)
 		if run.code != 2 || run.stdout != "" {
@@ -78,7 +82,9 @@ verilex run --claim store-opened "$@" > "$HOME/printed"
 // The launcher looks up the touched claims in the project with each path as the brain sends it,
 // relative, so a very wide diff needs no more argument space for the lookup than for the brain's run.
 func TestTouchedClaimLookupSendsRelativePathsFromTheProject(t *testing.T) {
-	dir, product, ledger := changedProduct(t)
+	t.Parallel()
+	p := changedProduct(t)
+	dir, product, ledger := p.dir, p.product, p.ledger
 	log := filepath.Join(dir, "index-changed.log")
 	spy := filepath.Join(dir, "verilex-spy")
 	script := fmt.Sprintf(`#!/bin/sh
@@ -87,11 +93,11 @@ for arg in "$@"; do
 done
 exec %q "$@"
 `, log, coreBin)
-	if err := os.WriteFile(spy, []byte(script), 0o700); err != nil {
+	if err := writeNoFork(spy, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	brain := writeBrain(t, dir, "#!/bin/sh\nverilex run --changed bin/tally > /dev/null\n")
-	run := launchKept(t, dir, spy, brain,
+	run := launchKeptEnv(t, dir, spy, brain, p.env(),
 		"--project", product, "--home", filepath.Join(dir, "home"), "--ledger", ledger,
 		"--intent", "prove the store opens", "--diff", "HEAD", "--harness", "stub", "--model", "stub")
 	if run.code != 0 {
@@ -113,7 +119,9 @@ exec %q "$@"
 // The brain drives verilex only through the launcher, which refuses commands that change what
 // verilex trusts or keep an instance past the run.
 func TestBrainCannotChangeTrustOrKeepAnInstance(t *testing.T) {
-	dir, product, ledger := changedProduct(t)
+	t.Parallel()
+	p := changedProduct(t)
+	dir, product, ledger := p.dir, p.product, p.ledger
 	brain := writeBrain(t, dir, `#!/bin/sh
 log="$HOME/refusals"
 verilex onboard item-listed 2>> "$log"; echo "exit $?" >> "$log"
@@ -121,7 +129,7 @@ verilex run --keep --claim store-opened --changed bin/tally 2>> "$log"; echo "ex
 verilex run --continue someone-else 'store-open' 2>> "$log"; echo "exit $?" >> "$log"
 verilex run --changed bin/tally > /dev/null
 `)
-	run := launchKept(t, dir, coreBin, brain,
+	run := launchKeptEnv(t, dir, coreBin, brain, p.env(),
 		"--project", product, "--ledger", ledger, "--diff", "HEAD", "--harness", "stub", "--model", "stub")
 	var doc runDoc
 	if run.code != 0 || json.Unmarshal([]byte(run.stdout), &doc) != nil || doc.Warning != "" {
@@ -167,19 +175,14 @@ func gitRepo(t *testing.T, dir, file string) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		if err = os.WriteFile(path, []byte("first\n"), 0o600); err != nil {
+		if err = writeNoFork(path, []byte("first\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := commitAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if _, err = f.WriteString("# changed\n"); err != nil {
+	if err := appendFile(path, "# changed\n"); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -96,6 +96,7 @@ func sha(text string) string {
 // VERILEX_LEDGER. Concurrent runs record every pass they prove, with none lost and none forged,
 // and any instance pointed at the ledger reuses them.
 func TestStatelessInstancesShareOneLedger(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	shared := filepath.Join(t.TempDir(), "ledger")
 	instance := func(name string) map[string]string {
@@ -165,6 +166,7 @@ func TestStatelessInstancesShareOneLedger(t *testing.T) {
 // step's claim version on an instance its run launched, and its evidence still meets the
 // evidence contract. A refused pass makes the chain run live, and the fresh pass then stands.
 func TestPassesThatDoNotStandAreRefused(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		tamper func(t *testing.T, root string, p recordedPass)
@@ -205,6 +207,7 @@ func TestPassesThatDoNotStandAreRefused(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			root := curated(t)
 			first := green(t, root, nil, chain)
 			c.tamper(t, root, passFor(t, ledgerDir(root), "item-stored apple"))
@@ -221,6 +224,7 @@ func TestPassesThatDoNotStandAreRefused(t *testing.T) {
 }
 
 func TestUnreadableLedgerRunsLive(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	green(t, root, nil, chain)
 	passesDir := filepath.Join(ledgerDir(root), "passes")
@@ -264,8 +268,10 @@ func strandedAs(t *testing.T, dir, name string) string {
 // evidence/ or its passes/ is a symlink, verilex still reads and writes through it, but prune
 // follows no link, so old temporary entries where it points are kept.
 func TestPruneNeverFollowsALinkOutOfTheLedger(t *testing.T) {
+	t.Parallel()
 	for _, linked := range []string{"evidence", "passes", "."} {
 		t.Run(linked, func(t *testing.T) {
+			t.Parallel()
 			root := curated(t)
 			shared := filepath.Join(t.TempDir(), "ledger")
 			env := map[string]string{"VERILEX_LEDGER": shared}
@@ -303,6 +309,7 @@ func TestPruneNeverFollowsALinkOutOfTheLedger(t *testing.T) {
 // Rule: prune sweeps only the temporary names verilex itself creates. Old .tmp- entries another
 // tool keeps in the ledger's directories survive every recording run.
 func TestPruneKeepsTemporaryEntriesVerilexDidNotName(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	shared := filepath.Join(t.TempDir(), "ledger")
 	env := map[string]string{"VERILEX_LEDGER": shared}
@@ -333,8 +340,10 @@ func TestPruneKeepsTemporaryEntriesVerilexDidNotName(t *testing.T) {
 // Rule: a project name is a plain name of one directory: . and .. are refused, so the ledger
 // never lands on, or prunes, the directory around VERILEX_LEDGER.
 func TestProjectNamedDotIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{".", ".."} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			root := curated(t)
 			shared := filepath.Join(t.TempDir(), "ledger")
 			// Where the project's ledger would land: VERILEX_LEDGER itself, or the directory around it.

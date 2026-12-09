@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/DereKk8/verilex/internal/dictionary"
 	"github.com/DereKk8/verilex/internal/verdict"
 	"github.com/dlclark/regexp2"
+	"golang.org/x/sys/unix"
 )
 
 // Each pattern matches the whole secret, because redact replaces what it matches: a private key
@@ -72,62 +74,82 @@ func (s Scan) Cause() string {
 	return ""
 }
 
-// scan redacts every secret pattern match in the names and files under dir and names, redacted,
-// the first entry that held one. It runs before verilex reads anything from the evidence, so no
-// secret it finds reaches a run record, the usage ledger or a command's output, and the evidence
-// itself keeps none. A directory the word left closed is opened for the scan and closed again.
-// An entry verilex cannot open even so is named and skipped, and the rest is still scanned.
-func scan(dir string, patterns []*regexp2.Regexp) (found Scan, err error) {
+// scanDir redacts every secret pattern match in the names and files under dir and names,
+// redacted, the first entry that held one. Every open, read, chmod, redaction and rename stays
+// on directory handles opened with O_DIRECTORY|O_NOFOLLOW, so a concurrent swap of any folder on
+// the path cannot steer it outside. A link in place of verilex's own top-level records (stdout,
+// stderr, exit) is refused and marked unreadable. A directory the word left closed is opened via
+// its handle for the scan and restored before returning; an entry verilex cannot open even so is
+// named and skipped, and the rest is still scanned.
+// When hold is set, scanDir calls it once with the leak found, before the first redaction: a
+// caller that must not lose the leak saves it there, because a redacted secret is no longer found.
+func scanDir(dir *dirFD, patterns []*regexp2.Regexp, hold func(Scan) error) (found Scan, err error) {
 	// An error names a path, and a path not yet renamed can hold a secret.
 	defer func() {
 		if err != nil {
 			err = redactError(err, patterns)
 		}
 	}()
-	renames := []string{}
-	type opened struct {
-		path string
-		mode fs.FileMode
+	s := &scanState{patterns: patterns, hold: hold}
+	err = s.tree(dir, true)
+	return s.found, err
+}
+
+// scanState is one scan's findings and its hold.
+type scanState struct {
+	patterns []*regexp2.Regexp
+	found    Scan
+	hold     func(Scan) error
+	held     bool
+}
+
+// redacting is called before each change to the evidence, with the name of the entry it hides.
+func (s *scanState) redacting(name string) error {
+	if s.found.Leak == "" {
+		s.found.Leak = name
 	}
-	closed := []opened{}
-	defer func() {
-		for _, d := range slices.Backward(closed) {
-			if restoreErr := os.Chmod(d.path, d.mode); err == nil {
-				err = restoreErr
-			}
-		}
-	}()
-	visit := func(path, name string, entry fs.DirEntry) error {
-		if entry.IsDir() {
-			info, err := entry.Info()
-			if err != nil || info.Mode().Perm()&0o500 == 0o500 {
-				return err
-			}
-			if err = os.Chmod(path, info.Mode()|0o500); err != nil {
-				return err
-			}
-			closed = append(closed, opened{path, info.Mode()})
-			return nil
-		}
-		held, err := scanFile(path, entry, patterns)
-		if held && found.Leak == "" {
-			found.Leak = name
-		}
-		if held && errors.Is(err, fs.ErrPermission) {
-			// Evidence another user owns, such as a container's root, cannot be rewritten: the
-			// leak is still named, so the run stays inconclusive.
-			return nil
-		}
+	if s.held || s.hold == nil {
+		return nil
+	}
+	if err := s.hold(s.found); err != nil {
+		// The scan skips entries that refuse it, so a failed hold must not pass for one.
+		return holdError{err}
+	}
+	s.held = true
+	return nil
+}
+
+// holdError is a scan's hold that failed. It wraps nothing, so the scan stops on it even when the
+// cause is a permission error, which the scan skips in the evidence.
+type holdError struct{ err error }
+
+func (e holdError) Error() string { return e.err.Error() }
+
+func (s *scanState) tree(dir *dirFD, isRoot bool) (err error) {
+	patterns, found := s.patterns, &s.found
+	st, err := dir.fstat()
+	if err != nil {
 		return err
 	}
-	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if path == dir {
-			if err == nil {
-				err = visit(path, "", entry)
-			}
+	origMode := uint32(st.Mode) & 0o7777
+	if origMode&0o500 != 0o500 {
+		if err = dir.fchmod(origMode | 0o500); err != nil {
 			return err
 		}
-		name := entry.Name()
+		defer func() {
+			if restoreErr := dir.fchmod(origMode); err == nil {
+				err = restoreErr
+			}
+		}()
+	}
+	entries, err := dir.readDir()
+	if err != nil {
+		return err
+	}
+	renames := []string{}
+	for _, entry := range entries {
+		origName := entry.Name()
+		name := origName
 		clean, redactErr := redact([]byte(name), patterns)
 		if redactErr != nil {
 			return redactErr
@@ -136,138 +158,229 @@ func scan(dir string, patterns []*regexp2.Regexp) (found Scan, err error) {
 			if name = string(clean); len(name) > nameMax {
 				name = redacted
 			}
-		}
-		// A directory verilex cannot list is visited a second time, with the error.
-		if err == nil {
-			if clean != nil {
-				renames = append(renames, path)
-				if found.Leak == "" {
-					found.Leak = name
-				}
+			renames = append(renames, origName)
+			if found.Leak == "" {
+				found.Leak = name
 			}
-			err = visit(path, name, entry)
 		}
-		if !errors.Is(err, fs.ErrPermission) {
-			return err
+		est, statErr := dir.lstat(origName)
+		if statErr != nil {
+			if errors.Is(statErr, fs.ErrNotExist) {
+				continue
+			}
+			return statErr
 		}
-		if found.Unread == "" {
-			found.Unread = name
-		}
-		if entry.IsDir() {
-			return fs.SkipDir
-		}
-		return nil
-	})
-	if err != nil {
-		return found, err
-	}
-	// The walk lists a directory before what it holds, so renaming in reverse never moves a path
-	// still to be renamed.
-	for _, path := range slices.Backward(renames) {
-		name, err := redact([]byte(filepath.Base(path)), patterns)
-		if err != nil {
-			return found, err
-		}
-		target, err := rename(path, string(name))
-		if errors.Is(err, fs.ErrPermission) {
-			// A name in a directory another user owns cannot change: the leak is still named.
+		kind := uint32(est.Mode) & unix.S_IFMT
+		if isRoot && !soleRegular(est) && (origName == "stdout" || origName == "stderr" || origName == "exit") {
+			if found.Unread == "" {
+				found.Unread = name
+			}
 			continue
 		}
-		if err != nil {
-			return found, err
-		}
-		for i, d := range closed {
-			if rel, err := filepath.Rel(path, d.path); err == nil && filepath.IsLocal(rel) {
-				closed[i].path = filepath.Join(target, rel)
+		if kind == unix.S_IFDIR {
+			sub, subOrigMode, subChmodded, openErr := openDirForScan(dir, origName, uint32(est.Mode)&0o7777)
+			if openErr != nil {
+				if errors.Is(openErr, fs.ErrPermission) {
+					if found.Unread == "" {
+						found.Unread = name
+					}
+					continue
+				}
+				return openErr
 			}
+			scanErr := s.tree(sub, false)
+			if subChmodded {
+				if restoreErr := sub.fchmod(subOrigMode); scanErr == nil {
+					scanErr = restoreErr
+				}
+			}
+			sub.close()
+			if scanErr != nil {
+				if errors.Is(scanErr, fs.ErrPermission) {
+					if found.Unread == "" {
+						found.Unread = name
+					}
+					continue
+				}
+				return scanErr
+			}
+			continue
+		}
+		held, fileErr := scanEntry(dir, origName, est, patterns, func() error { return s.redacting(name) })
+		if held && found.Leak == "" {
+			found.Leak = name
+		}
+		if held && errors.Is(fileErr, fs.ErrPermission) {
+			// Evidence another user owns, such as a container's root, cannot be rewritten: the
+			// leak is still named, so the run stays inconclusive.
+			continue
+		}
+		if errors.Is(fileErr, fs.ErrPermission) {
+			if found.Unread == "" {
+				found.Unread = name
+			}
+			continue
+		}
+		if fileErr != nil {
+			return fileErr
 		}
 	}
-	return found, nil
+	if len(renames) > 0 {
+		if err = s.redacting(found.Leak); err != nil {
+			return err
+		}
+	}
+	// Rename secret-named entries inside dir after scanning its children, in reverse order.
+	for _, origName := range slices.Backward(renames) {
+		cleanName, redactErr := redact([]byte(origName), patterns)
+		if redactErr != nil {
+			return redactErr
+		}
+		if renameErr := renameInDir(dir, origName, string(cleanName)); errors.Is(renameErr, fs.ErrPermission) {
+			// A name in a directory another user owns cannot change: the leak is still named.
+			continue
+		} else if renameErr != nil {
+			return renameErr
+		}
+	}
+	return nil
 }
 
-// scanFile redacts the secrets in one file the walk found and reports whether it held any. A
-// link stays a link unless its target path or content holds a secret: then it becomes a file
-// holding only the marker, because the target lies outside what the word wrote and none of it
-// is copied into the evidence. A link verilex cannot follow holds nothing it could read, and a
+// openDirForScan opens a child directory with O_DIRECTORY|O_NOFOLLOW. When the word left it
+// without owner read+exec bits (0o500), it temporarily adds those bits without following links
+// and returns the original mode so the caller restores it on the open fd.
+func openDirForScan(parent *dirFD, name string, origMode uint32) (*dirFD, uint32, bool, error) {
+	chmodded := false
+	if origMode&0o500 != 0o500 {
+		if err := parent.chmodNoFollow(name, origMode|0o500); err != nil {
+			return nil, 0, false, err
+		}
+		chmodded = true
+	}
+	sub, err := parent.openSubdir(name)
+	if err != nil {
+		if chmodded {
+			_ = parent.chmodNoFollow(name, origMode)
+		}
+		return nil, 0, false, err
+	}
+	return sub, origMode, chmodded, nil
+}
+
+// scanEntry redacts the secrets in one non-directory entry inside dir and reports whether it held
+// any. A link stays a link unless its target path or content holds a secret: then it becomes a
+// file holding only the marker, because the target lies outside what the word wrote and none of
+// it is copied into the evidence. A link verilex cannot follow holds nothing it could read, and a
 // link to a directory is not followed: its target lies outside the evidence and can be of any size.
-func scanFile(path string, entry fs.DirEntry, patterns []*regexp2.Regexp) (bool, error) {
-	link := entry.Type()&fs.ModeSymlink != 0
-	if link {
-		target, err := os.Readlink(path)
+// It calls redacting before it changes the entry.
+func scanEntry(dir *dirFD, name string, est unix.Stat_t, patterns []*regexp2.Regexp, redacting func() error) (bool, error) {
+	kind := uint32(est.Mode) & unix.S_IFMT
+	if kind == unix.S_IFLNK {
+		target, err := dir.readlink(name)
 		if err != nil {
 			return false, err
 		}
 		named, err := redact([]byte(target), patterns)
-		if err != nil || named != nil {
-			return named != nil, replaceLink(path, err)
+		if err != nil {
+			return false, err
 		}
-	}
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		if link {
+		if named != nil {
+			if err = redacting(); err != nil {
+				return true, err
+			}
+			return true, dir.swapFile(name, []byte(redacted), 0o600)
+		}
+		fd, err := openatRaw(dir.fd, name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if err != nil {
 			return false, nil
 		}
-		return false, err
-	}
-	var data []byte
-	read := func() (err error) {
-		data, err = os.ReadFile(path)
-		return err
-	}
-	if link {
-		if read() != nil {
+		var tst unix.Stat_t
+		if fstatRaw(fd, &tst) != nil || uint32(tst.Mode)&unix.S_IFMT != unix.S_IFREG {
+			_ = unix.Close(fd)
 			return false, nil
 		}
-	} else if err = withBits(path, 0o400, read); err != nil {
+		_ = unix.SetNonblock(fd, false)
+		f := os.NewFile(uintptr(fd), filepath.Join(dir.path, name))
+		data, readErr := io.ReadAll(f)
+		_ = f.Close()
+		if readErr != nil {
+			return false, nil
+		}
+		clean, err := redact(data, patterns)
+		if err != nil || clean == nil {
+			return false, err
+		}
+		if err = redacting(); err != nil {
+			return true, err
+		}
+		return true, dir.swapFile(name, []byte(redacted), 0o600)
+	}
+	if kind != unix.S_IFREG {
+		return false, nil
+	}
+	data, err := readRegularForScan(dir, name, uint32(est.Mode)&0o7777)
+	if err != nil {
 		return false, err
 	}
 	clean, err := redact(data, patterns)
 	if err != nil || clean == nil {
 		return false, err
 	}
-	if link {
-		return true, replaceLink(path, nil)
+	if err = redacting(); err != nil {
+		return true, err
 	}
-	return true, replace(path, clean, info.Mode().Perm())
+	return true, dir.swapFile(name, clean, fs.FileMode(est.Mode&0o777))
 }
 
-// replaceLink turns a link into a file that holds only the marker, unless err is already set.
-func replaceLink(path string, err error) error {
-	if err != nil {
-		return err
+func readRegularForScan(dir *dirFD, name string, origMode uint32) ([]byte, error) {
+	data, err := dir.readFileNoFollow(name)
+	if !errors.Is(err, fs.ErrPermission) || errors.Is(err, errLink) || origMode&0o400 == 0o400 {
+		return data, err
 	}
-	return replace(path, []byte(redacted), 0o600)
+	if chmodErr := dir.chmodNoFollow(name, origMode|0o400); chmodErr != nil {
+		return nil, err
+	}
+	f, openErr := dir.openFileNoFollow(name, unix.O_RDONLY, 0)
+	if openErr != nil {
+		_ = dir.chmodNoFollow(name, origMode)
+		return nil, openErr
+	}
+	data, err = io.ReadAll(f)
+	if restoreErr := fchmodRaw(int(f.Fd()), origMode); err == nil {
+		err = restoreErr
+	}
+	_ = f.Close()
+	return data, err
 }
 
 // nameMax is the longest redacted name kept: NAME_MAX, less room for a numbered suffix.
 const nameMax = 255 - len("-9999")
 
-// rename gives the entry at path a new name in its directory, numbered when the name is taken,
-// and returns its new path. A redacted name can outgrow the name it replaces; past nameMax the
-// marker alone stands in for it.
-func rename(path, name string) (string, error) {
+// renameInDir gives origName a new name inside dir, numbered when the name is taken. A redacted
+// name can outgrow the name it replaces; past nameMax the marker alone stands in for it.
+func renameInDir(dir *dirFD, origName, name string) error {
 	if len(name) > nameMax {
 		name = redacted
 	}
-	target := filepath.Join(filepath.Dir(path), name)
+	target := name
 	for n := 2; ; n++ {
-		_, err := os.Lstat(target)
+		_, err := dir.lstat(target)
 		if errors.Is(err, fs.ErrNotExist) {
 			break
 		}
 		if err != nil {
-			return path, err
+			return err
 		}
-		target = filepath.Join(filepath.Dir(path), fmt.Sprintf("%s-%d", name, n))
+		target = fmt.Sprintf("%s-%d", name, n)
 	}
-	return target, withBits(filepath.Dir(path), 0o300, func() error { return os.Rename(path, target) })
+	return dir.rename(origName, target)
 }
 
 // redactJudgment redacts the values a word reported, judged from stdout as written, and replaces
 // the whole of stdout, redacted by the scan, when decoding it still shows a secret, as with a
 // project pattern anchored to a whole value, whose place in the file is unknown. It reports
 // whether that happened.
-func redactJudgment(j *verdict.Judgment, stdout []byte, evidence string, patterns []*regexp2.Regexp) (bool, error) {
+func redactJudgment(j *verdict.Judgment, stdout []byte, evDir *dirFD, patterns []*regexp2.Regexp) (bool, error) {
 	// Every field counts, not only those verilex records: a secret in any of them stays in stdout.
 	var report any
 	_ = json.Unmarshal(stdout, &report)
@@ -285,7 +398,7 @@ func redactJudgment(j *verdict.Judgment, stdout []byte, evidence string, pattern
 	if !found {
 		return false, nil
 	}
-	return true, replaceWhole(filepath.Join(evidence, "stdout"))
+	return true, replaceWholeIn(evDir, "stdout")
 }
 
 // redactError returns err with every secret in its text replaced.
@@ -296,13 +409,16 @@ func redactError(err error, patterns []*regexp2.Regexp) error {
 	return err
 }
 
-// replaceWhole replaces the content of a file whose secret verilex cannot locate.
-func replaceWhole(path string) error {
-	info, err := os.Stat(path)
+// replaceWholeIn replaces the content of a regular file inside dir whose secret verilex cannot locate.
+func replaceWholeIn(dir *dirFD, name string) error {
+	st, err := dir.lstat(name)
 	if err != nil {
 		return err
 	}
-	return replace(path, []byte(redacted), info.Mode().Perm())
+	if uint32(st.Mode)&unix.S_IFMT != unix.S_IFREG {
+		return &fs.PathError{Op: "open", Path: filepath.Join(dir.path, name), Err: errLink}
+	}
+	return dir.swapFile(name, []byte(redacted), fs.FileMode(st.Mode&0o777))
 }
 
 // redactValue returns a decoded JSON value with every pattern match in its strings and keys
@@ -464,53 +580,4 @@ func utf16Unit(data []byte) rune {
 		return -1
 	}
 	return rune(n)
-}
-
-// replace swaps the file at path for one holding data. The rename replaces a symlink itself, so
-// a word that links outside its evidence never gets verilex to write there.
-func replace(path string, data []byte, mode fs.FileMode) error {
-	return withBits(filepath.Dir(path), 0o300, func() error { return swap(path, data, mode) })
-}
-
-// withBits runs change, and when path refuses it, adds the owner bits for the retry and then
-// restores its mode. A word may leave a read-only directory or an unreadable file in its
-// evidence, and verilex runs as the same user as the word.
-func withBits(path string, bits fs.FileMode, change func() error) error {
-	err := change()
-	if !errors.Is(err, fs.ErrPermission) {
-		return err
-	}
-	info, statErr := os.Stat(path)
-	if statErr != nil || info.Mode().Perm()&bits == bits {
-		return err
-	}
-	if err = os.Chmod(path, info.Mode()|bits); err != nil {
-		return err
-	}
-	err = change()
-	if restoreErr := os.Chmod(path, info.Mode()); err == nil {
-		err = restoreErr
-	}
-	return err
-}
-
-func swap(path string, data []byte, mode fs.FileMode) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".redacted-*")
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(data)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Chmod(f.Name(), mode)
-	}
-	if err == nil {
-		err = os.Rename(f.Name(), path)
-	}
-	if err != nil {
-		os.Remove(f.Name())
-	}
-	return err
 }

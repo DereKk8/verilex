@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,9 +22,11 @@ import (
 )
 
 var (
-	agentBin string
-	coreBin  string
-	repo     string
+	agentBin               string
+	coreBin                string
+	repo                   string
+	admittedTemplate       string
+	admittedLedgerTemplate string
 )
 
 func TestMain(m *testing.M) {
@@ -66,12 +69,57 @@ func TestMain(m *testing.M) {
 		os.RemoveAll(dir)
 		os.Exit(1)
 	}
+	admittedTemplate = filepath.Join(dir, "admitted-tally")
+	admittedLedgerTemplate = filepath.Join(dir, "admitted-ledger")
+	if err = prepareAdmittedTemplate(dir, admittedTemplate, admittedLedgerTemplate); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.RemoveAll(dir)
+		os.Exit(1)
+	}
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
 }
 
+// prepareAdmittedTemplate builds one real admitted copy of the tally sample so tests that start
+// from an admitted product copy its files instead of repeating the same onboarding runs.
+func prepareAdmittedTemplate(work, dest, ledger string) error {
+	if err := copyDir(filepath.Join(repo, "tests", "fixtures", "tally"), dest); err != nil {
+		return err
+	}
+	home := filepath.Join(work, "admit-home")
+	stores := filepath.Join(home, "stores")
+	config := filepath.Join(work, "admit-config")
+	for _, d := range []string{stores, config, ledger} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return err
+		}
+	}
+	chain := "store-open | item-stored apple | item-listed apple"
+	run := func(args ...string) error {
+		cmd := exec.Command(coreBin, append([]string{"--project", dest}, args...)...)
+		cmd.Env = append(os.Environ(), "VERILEX_HOME="+home, "VERILEX_LEDGER="+ledger, "TALLY_STORES="+stores, "XDG_CONFIG_HOME="+config)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("%s: %w\n%s", args, err, out)
+		}
+		return nil
+	}
+	if err := run("run", chain); err != nil {
+		return err
+	}
+	if err := run("run", chain); err != nil {
+		return err
+	}
+	for _, word := range []string{"store-open", "item-stored", "item-listed"} {
+		if err := run("onboard", word); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func TestLauncherReturnsVerilexJSONNotTheBrain(t *testing.T) {
+	t.Parallel()
 	runJSON := []byte("{\"format\":\"verilex-claim-run-1\",\"verdict\":\"red\",\"run\":\"r1\",\"requested\":{\"claims\":[\"item-listed\"],\"named\":[],\"changed\":[],\"chain\":null},\"missed_claims\":[\"item-added\"],\"note\":\"keep me\"}\n")
 	dir := t.TempDir()
 	fake := writeFake(t, dir, fakeFiles{run: runJSON, runExit: 1, ticket: ticketJSON("stub", "stub")})
@@ -91,6 +139,7 @@ func TestLauncherReturnsVerilexJSONNotTheBrain(t *testing.T) {
 // A claim run that does not say who wrote its chain comes from a verilex older than the launcher.
 // Its chain may be the brain's, so it is inconclusive, never a verdict.
 func TestClaimRunWithoutRequestedChainIsInconclusive(t *testing.T) {
+	t.Parallel()
 	runJSON := []byte(`{"format":"verilex-claim-run-1","verdict":"green","run":"r1","requested":{"claims":[],"named":["store-opened"],"changed":["notes.txt"]}}` + "\n")
 	dir := t.TempDir()
 	fake := writeFake(t, dir, fakeFiles{run: runJSON, ticket: ticketJSON("stub", "stub")})
@@ -102,6 +151,7 @@ func TestClaimRunWithoutRequestedChainIsInconclusive(t *testing.T) {
 }
 
 func TestBrainExitDoesNotReplaceTheVerdict(t *testing.T) {
+	t.Parallel()
 	runJSON := claimRun("green", "r9", []string{"store-opened"}, nil)
 	dir := t.TempDir()
 	fake := writeFake(t, dir, fakeFiles{run: runJSON, ticket: ticketJSON("stub", "stub")})
@@ -113,10 +163,11 @@ func TestBrainExitDoesNotReplaceTheVerdict(t *testing.T) {
 }
 
 func TestSkillIntentAndSuggestionsReachTheBrain(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	gitRepo(t, filepath.Join(dir, "project"), "notes.txt")
 	skill := filepath.Join(dir, "SKILL.md")
-	if err := os.WriteFile(skill, []byte("SKILL-MARKER-7\nwhen to use verilex\n"), 0o600); err != nil {
+	if err := writeNoFork(skill, []byte("SKILL-MARKER-7\nwhen to use verilex\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	fake := writeFake(t, dir, fakeFiles{
@@ -159,6 +210,7 @@ func TestSkillIntentAndSuggestionsReachTheBrain(t *testing.T) {
 // A claim the diff touches is on the floor, though neither --claim nor the brain names it, so a
 // green that proves only the --claim is inconclusive and names the touched claim.
 func TestTouchedClaimIsOnTheFloor(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	gitRepo(t, filepath.Join(dir, "project"), "notes.txt")
 	fake := writeFake(t, dir, fakeFiles{
@@ -174,13 +226,16 @@ func TestTouchedClaimIsOnTheFloor(t *testing.T) {
 }
 
 func TestUnreadableDiffIsRefusedBeforeTheBrain(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	gitRepo(t, filepath.Join(dir, "project"), "notes.txt")
 	started := filepath.Join(dir, "started")
-	t.Setenv("STARTED", started)
 	fake := writeFake(t, dir, fakeFiles{ticket: []byte("{\"diff\":\"no-such-rev\",\"harness\":\"stub\",\"model\":\"stub\"}\n")})
 	brain := writeBrain(t, dir, "#!/bin/sh\ntouch \"$STARTED\"\n")
-	stdout, stderr, code := launch(t, dir, fake, brain, "--diff", "no-such-rev", "--harness", "stub", "--model", "stub")
+	stdout, stderr, code, err := launchEnv(dir, fake, brain, []string{"STARTED=" + started}, "--diff", "no-such-rev", "--harness", "stub", "--model", "stub")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if code != 2 || stdout != "" || !strings.Contains(stderr, "refused: diff no-such-rev") {
 		t.Fatalf("exit %d stdout %q stderr %s", code, stdout, stderr)
 	}
@@ -190,16 +245,19 @@ func TestUnreadableDiffIsRefusedBeforeTheBrain(t *testing.T) {
 }
 
 func TestRealHarnessStaysOptIn(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	touched := filepath.Join(dir, "touched")
 	driver := writeBrain(t, dir, "#!/bin/sh\ntouch \"$TOUCHED\"\n")
-	t.Setenv("TOUCHED", touched)
 	templates := filepath.Join(dir, "harnesses.json")
-	if err := os.WriteFile(templates, []byte(`{"claude-code":["`+driver+`"]}`), 0o600); err != nil {
+	if err := writeNoFork(templates, []byte(`{"claude-code":["`+driver+`"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	fake := writeFake(t, dir, fakeFiles{ticket: ticketJSON("claude-code", "claude-opus")})
-	_, stderr, code := launch(t, dir, fake, "", "--harnesses", templates, "--intent", "prove the store opens", "--harness", "claude-code", "--model", "claude-opus")
+	_, stderr, code, err := launchEnv(dir, fake, "", []string{"TOUCHED=" + touched}, "--harnesses", templates, "--intent", "prove the store opens", "--harness", "claude-code", "--model", "claude-opus")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if code != 2 || !strings.Contains(stderr, "verilex-agent: refused: harness claude-code is not started unless --allow-harness") {
 		t.Fatalf("exit %d stderr %s", code, stderr)
 	}
@@ -209,6 +267,7 @@ func TestRealHarnessStaysOptIn(t *testing.T) {
 }
 
 func TestSameHomeIsRefused(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	home := filepath.Join(dir, "home")
 	fake := writeFake(t, dir, fakeFiles{ticket: ticketJSON("stub", "stub"), run: claimRun("green", "hold", []string{"store-opened"}, nil)})
@@ -224,17 +283,36 @@ func TestSameHomeIsRefused(t *testing.T) {
 	}
 }
 
+// Launches that start at once in one dir, as TestParallelRunsKeepSeparateHomesAndSharedLedger's
+// do, each read a whole skill, never one a sibling is still writing.
+func TestParallelLaunchersReadAWholeSkill(t *testing.T) {
+	for range 200 {
+		dir := t.TempDir()
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				argv, err := launcherArgs(dir, coreBin, "", "--project", dir)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				data, err := os.ReadFile(argv[slices.Index(argv, "--skill")+1])
+				if err != nil || string(data) != "skill text\n" {
+					t.Errorf("skill read %q, %v; want the whole skill", data, err)
+				}
+			})
+		}
+		wg.Wait()
+	}
+}
+
 func TestParallelRunsKeepSeparateHomesAndSharedLedger(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	stores := t.TempDir()
-	t.Setenv("TALLY_STORES", stores)
-	dir := t.TempDir()
-	product := copyProduct(t, dir)
-	ledger := filepath.Join(dir, "ledger")
-	admit(t, product, ledger)
+	t.Parallel()
+	p := admittedProduct(t)
+	dir, product, ledger, stores := p.dir, p.product, p.ledger, p.stores
 	brain := writeBrain(t, dir, "#!/bin/sh\nprintf '%s\\n' 'BRAIN SAYS GREEN'\nverilex run --claim item-listed\n")
 	launchOne := func(home string) (runDoc, error) {
-		stdout, stderr, code, err := launchRaw(dir, coreBin, brain,
+		stdout, stderr, code, err := launchEnv(dir, coreBin, brain, p.env(),
 			"--project", product, "--home", home, "--ledger", ledger,
 			"--intent", "prove a stored apple is listed", "--harness", "stub", "--model", "stub")
 		if err != nil {
@@ -296,6 +374,7 @@ func TestParallelRunsKeepSeparateHomesAndSharedLedger(t *testing.T) {
 }
 
 func TestBoundaryPassesOnThisRepoAndFailsOnAHarnessNameOrImport(t *testing.T) {
+	t.Parallel()
 	boundary := func(root string) (string, int) {
 		t.Helper()
 		cmd := exec.Command("go", "run", filepath.Join(repo, "scripts", "boundary.go"), root)
@@ -316,7 +395,7 @@ func TestBoundaryPassesOnThisRepoAndFailsOnAHarnessNameOrImport(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			if err := writeNoFork(path, []byte(body), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -343,6 +422,7 @@ func TestBoundaryPassesOnThisRepoAndFailsOnAHarnessNameOrImport(t *testing.T) {
 		}), 1, "core imports the agent module"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			out, exit := boundary(tc.root)
 			if exit != tc.exit || !strings.Contains(out, tc.wants) {
 				t.Fatalf("exit %d, want %d\n%s", exit, tc.exit, out)
@@ -355,7 +435,7 @@ func TestTimeBudgetWithoutAVerdictIsInconclusive(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	dir := t.TempDir()
 	ticket := filepath.Join(dir, "ticket.yaml")
-	if err := os.WriteFile(ticket, []byte("intent: prove the store opens\nharness: stub\nmodel: stub\neffort: low\ntime_budget: 200ms\n"), 0o600); err != nil {
+	if err := writeNoFork(ticket, []byte("intent: prove the store opens\nharness: stub\nmodel: stub\neffort: low\ntime_budget: 200ms\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	brain := writeBrain(t, dir, "#!/bin/sh\n"+overrunBrain)
@@ -397,9 +477,8 @@ type fakeRun struct {
 	exit int
 }
 
-// fakeScript is a verilex that answers each subcommand from the files the FAKE_* variables name.
-const fakeScript = `#!/bin/sh
-cmd=
+// fakeScriptBody is a verilex that answers each subcommand from the files the FAKE_* variables name.
+const fakeScriptBody = `cmd=
 prev=
 for arg in "$@"; do
   case "$prev" in
@@ -429,18 +508,16 @@ case "$cmd" in
 esac
 `
 
+func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
 func writeFake(t *testing.T, dir string, files fakeFiles) string {
 	t.Helper()
-	path := filepath.Join(dir, "fake-verilex")
-	if err := os.WriteFile(path, []byte(fakeScript), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	write := func(name string, body []byte) string {
 		p := filepath.Join(dir, name)
 		if body == nil {
 			body = []byte("{}\n")
 		}
-		if err := os.WriteFile(p, body, 0o600); err != nil {
+		if err := writeNoFork(p, body, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		return p
@@ -448,18 +525,12 @@ func writeFake(t *testing.T, dir string, files fakeFiles) string {
 	if files.claims == nil {
 		files.claims = tallyClaims
 	}
-	t.Setenv("FAKE_TICKET", write("ticket.json", files.ticket))
-	t.Setenv("FAKE_CLAIMS", write("claims.json", files.claims))
 	if files.changed == nil {
 		files.changed = []byte(`{"files":[],"claims":[]}` + "\n")
 	}
-	t.Setenv("FAKE_CHANGED", write("changed.json", files.changed))
-	t.Setenv("FAKE_PLAN", write("plan.json", files.plan))
-	t.Setenv("FAKE_RUN", write("run.json", files.run))
-	t.Setenv("FAKE_RUN_EXIT", fmt.Sprint(files.runExit))
-	t.Setenv("FAKE_RUNS", "")
+	runs := ""
 	if len(files.runs) > 0 {
-		runs := filepath.Join(dir, "runs")
+		runs = filepath.Join(dir, "runs")
 		if err := os.MkdirAll(runs, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -467,7 +538,19 @@ func writeFake(t *testing.T, dir string, files fakeFiles) string {
 			write(filepath.Join("runs", fmt.Sprintf("%d.json", i+1)), run.body)
 			write(filepath.Join("runs", fmt.Sprintf("%d.exit", i+1)), []byte(fmt.Sprintf("%d\n", run.exit)))
 		}
-		t.Setenv("FAKE_RUNS", runs)
+	}
+	header := fmt.Sprintf("#!/bin/sh\nFAKE_TICKET=%s\nFAKE_CLAIMS=%s\nFAKE_CHANGED=%s\nFAKE_PLAN=%s\nFAKE_RUN=%s\nFAKE_RUN_EXIT=%s\nFAKE_RUNS=%s\n",
+		shQuote(write("ticket.json", files.ticket)),
+		shQuote(write("claims.json", files.claims)),
+		shQuote(write("changed.json", files.changed)),
+		shQuote(write("plan.json", files.plan)),
+		shQuote(write("run.json", files.run)),
+		shQuote(fmt.Sprint(files.runExit)),
+		shQuote(runs),
+	)
+	path := filepath.Join(dir, "fake-verilex")
+	if err := writeNoFork(path, []byte(header+fakeScriptBody), 0o700); err != nil {
+		t.Fatal(err)
 	}
 	return path
 }
@@ -487,7 +570,7 @@ func writeBrain(t *testing.T, dir, body string) string {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "brain")
-	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+	if err := writeNoFork(path, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -537,7 +620,20 @@ func launchEnv(dir, verilex, brain string, env []string, args ...string) (string
 func launcherArgs(dir, verilex, brain string, args ...string) ([]string, error) {
 	skill := filepath.Join(dir, "skill.md")
 	if _, err := os.Stat(skill); err != nil {
-		if err = os.WriteFile(skill, []byte("skill text\n"), 0o600); err != nil {
+		// Parallel launches in one dir can both write the skill. os.WriteFile empties the file
+		// before it writes, so a sibling launcher could read an empty skill: rename a whole file.
+		tmp, err := os.CreateTemp(dir, "skill-*.md")
+		if err != nil {
+			return nil, err
+		}
+		_, err = tmp.WriteString("skill text\n")
+		if cerr := tmp.Close(); err == nil {
+			err = cerr
+		}
+		if err == nil {
+			err = os.Rename(tmp.Name(), skill)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -645,7 +741,7 @@ func launchHeldEnv(t *testing.T, dir, verilex, brain string, env []string, args 
 // release lets the held brain go on and waits for the launcher.
 func (h held) release(t *testing.T) kept {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(h.root, "brain", "home", "release"), nil, 0o600); err != nil {
+	if err := writeNoFork(filepath.Join(h.root, "brain", "home", "release"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	run := <-h.done
@@ -748,7 +844,7 @@ const overrun = `i=0; while [ ! -f "$HOME/release" ] && [ $i -lt 400 ]; do sleep
 func stoppedAtBudgetEnd(t *testing.T, run kept) {
 	t.Helper()
 	home := filepath.Join(run.root, "brain", "home")
-	if err := os.WriteFile(filepath.Join(home, "release"), nil, 0o600); err != nil {
+	if err := writeNoFork(filepath.Join(home, "release"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(500 * time.Millisecond)
@@ -787,11 +883,8 @@ func sandboxTool() string {
 	return "bwrap"
 }
 
-func copyProduct(t *testing.T, dir string) string {
-	t.Helper()
-	root := filepath.Join(dir, "tally")
-	src := filepath.Join(repo, "tests", "fixtures", "tally")
-	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+func copyDir(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -799,7 +892,7 @@ func copyProduct(t *testing.T, dir string) string {
 		if err != nil {
 			return err
 		}
-		dest := filepath.Join(root, rel)
+		dest := filepath.Join(dst, rel)
 		info, err := d.Info()
 		if err != nil {
 			return err
@@ -811,25 +904,49 @@ func copyProduct(t *testing.T, dir string) string {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(dest, data, info.Mode().Perm())
+		return writeNoFork(dest, data, info.Mode().Perm())
 	})
-	if err != nil {
+}
+
+func copyProduct(t *testing.T, dir string) string {
+	t.Helper()
+	root := filepath.Join(dir, "tally")
+	if err := copyDir(filepath.Join(repo, "tests", "fixtures", "tally"), root); err != nil {
 		t.Fatal(err)
 	}
-	if err = commitAll(root); err != nil {
+	if err := commitAll(root); err != nil {
 		t.Fatal(err)
 	}
 	return root
 }
 
+func copyAdmittedProduct(t *testing.T, dir string) string {
+	t.Helper()
+	root := filepath.Join(dir, "tally")
+	if err := copyDir(admittedTemplate, root); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func copyAdmittedLedger(t *testing.T, dir string) string {
+	t.Helper()
+	ledger := filepath.Join(dir, "ledger")
+	if err := copyDir(admittedLedgerTemplate, ledger); err != nil {
+		t.Fatal(err)
+	}
+	return ledger
+}
+
 func admit(t *testing.T, product, ledger string) {
 	t.Helper()
 	home := t.TempDir()
+	config := t.TempDir()
 	chain := "store-open | item-stored apple | item-listed apple"
 	run := func(args ...string) {
 		t.Helper()
 		cmd := exec.Command(coreBin, append([]string{"--project", product}, args...)...)
-		cmd.Env = append(os.Environ(), "VERILEX_HOME="+home, "VERILEX_LEDGER="+ledger, "TALLY_STORES="+filepath.Join(home, "stores"))
+		cmd.Env = append(os.Environ(), "VERILEX_HOME="+home, "VERILEX_LEDGER="+ledger, "TALLY_STORES="+filepath.Join(home, "stores"), "XDG_CONFIG_HOME="+config)
 		if err := os.MkdirAll(filepath.Join(home, "stores"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -843,4 +960,30 @@ func admit(t *testing.T, product, ledger string) {
 	for _, word := range []string{"store-open", "item-stored", "item-listed"} {
 		run("onboard", word)
 	}
+}
+
+// writeNoFork is os.WriteFile for every file these tests write. The tests write scripts that a child
+// process then executes, while other goroutines of the test binary may fork. A process forked while
+// a file is open for writing inherits the write descriptor until it execs, and an exec of the file
+// in that window fails with "text file busy" (https://go.dev/issue/22315). Go's fork takes
+// syscall.ForkLock for writing, so holding it for reading keeps forks out of that window.
+func writeNoFork(path string, data []byte, mode fs.FileMode) error {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	return os.WriteFile(path, data, mode)
+}
+
+// appendFile appends text to an existing file under the same lock as writeNoFork.
+func appendFile(path, text string) error {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(text)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }

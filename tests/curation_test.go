@@ -133,6 +133,7 @@ func tree(t *testing.T, dir string) map[string]string {
 }
 
 func TestNewScaffoldsProvisionalWordThatNeverPasses(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	done := verilex(t, root, nil, "new", "item-counted", "--implements", itemAdd)
 	equal(t, done.code, 0)
@@ -164,6 +165,7 @@ func TestNewScaffoldsProvisionalWordThatNeverPasses(t *testing.T) {
 }
 
 func TestNewCreatesVerilexWithFrameStubsInBareProject(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	if err := os.RemoveAll(filepath.Join(root, ".verilex")); err != nil {
 		t.Fatal(err)
@@ -187,6 +189,7 @@ func TestNewCreatesVerilexWithFrameStubsInBareProject(t *testing.T) {
 }
 
 func TestProposeNeedsUsesInTwoDifferentRuns(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	withoutClaims(t, root)
 	done := verilex(t, root, nil, "propose", "item-stored")
@@ -226,7 +229,28 @@ func TestProposeNeedsUsesInTwoDifferentRuns(t *testing.T) {
 	contains(t, packet.Curator, "verilex admit <word> --verdict <file>")
 }
 
+func TestProposeNamesEachBinaryFileByItsSha256(t *testing.T) {
+	t.Parallel()
+	root := product(t)
+	withoutClaims(t, root)
+	fixture := filepath.Join(root, ".verilex", "words", "item-stored", "fixture.bin")
+	bytes := []byte{0xff, 0xfe, 0x00, 0x01}
+	write(t, fixture, string(bytes), 0644)
+	used(t, root, "store-open | item-stored apple")
+	used(t, root, "store-open | item-stored pear")
+	packet := propose(t, root, "item-stored")
+	sum := sha256.Sum256(bytes)
+	equal(t, packet.Files["fixture.bin"], "(binary, 4 bytes, sha256 "+hex.EncodeToString(sum[:])+")")
+
+	write(t, fixture, string([]byte{0xfe, 0xff, 0x00, 0x01}), 0644)
+	file := verdict(t, root, `{"word": "item-stored", "packet": "`+packet.ID+`", "verdict": "admit", "curator": "m"}`)
+	done := verilex(t, root, nil, "admit", "item-stored", "--verdict", file)
+	equal(t, done.code, 2)
+	equal(t, done.stderr, "verilex: refused: item-stored changed since packet "+packet.ID+"; propose it again\n")
+}
+
 func TestAdmitRecordsCuratorVerdict(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	withoutClaims(t, root)
 	used(t, root, "store-open | item-stored apple")
@@ -260,6 +284,7 @@ func TestAdmitRecordsCuratorVerdict(t *testing.T) {
 }
 
 func TestRejectVerdictLeavesWordProvisional(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	withoutClaims(t, root)
 	used(t, root, "store-open | item-stored apple")
@@ -277,6 +302,7 @@ func TestRejectVerdictLeavesWordProvisional(t *testing.T) {
 }
 
 func TestAdmitRefusesVerdictThatDoesNotMatchItsPacket(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	withoutClaims(t, root)
 	used(t, root, "store-open | item-stored apple")
@@ -308,6 +334,7 @@ func TestAdmitRefusesVerdictThatDoesNotMatchItsPacket(t *testing.T) {
 }
 
 func TestEditingFeatureMapSectionMarksWordDriftSuspect(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	used(t, root, "store-open | item-stored apple")
 	used(t, root, "store-open | item-stored pear")
@@ -338,8 +365,10 @@ func TestEditingFeatureMapSectionMarksWordDriftSuspect(t *testing.T) {
 	equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (2 admitted)\n")
 }
 
-// A word file's permissions decide how it runs, as its contents do, so changing them is drift.
+// A word file's permissions decide how it runs, as its contents do, so a permission git
+// records is drift. 0700 keeps the owner execute bit, so it is the same file git would store.
 func TestChangingWordFilePermissionsMarksWordDriftSuspect(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	used(t, root, "store-open")
 	used(t, root, "store-open")
@@ -350,8 +379,18 @@ func TestChangingWordFilePermissionsMarksWordDriftSuspect(t *testing.T) {
 	if err := os.Chmod(run, 0700); err != nil {
 		t.Fatal(err)
 	}
-	equal(t, verilex(t, root, nil, "check").stdout, "check: 1 of 1 admitted drift-suspect; they always run\n  store-open: the word's files changed since onboarding\n")
+	equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (1 admitted)\n")
 	if err := os.Chmod(run, 0755); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (1 admitted)\n")
+
+	contract := filepath.Join(root, ".verilex", "words", "store-open", "word.md")
+	if err := os.Chmod(contract, 0755); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, verilex(t, root, nil, "check").stdout, "check: 1 of 1 admitted drift-suspect; they always run\n  store-open: the word's files changed since onboarding\n")
+	if err := os.Chmod(contract, 0644); err != nil {
 		t.Fatal(err)
 	}
 	equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (1 admitted)\n")
@@ -361,6 +400,7 @@ func TestChangingWordFilePermissionsMarksWordDriftSuspect(t *testing.T) {
 // permissions are the ones judged. The word stays drift-suspect, and the reason says why rather
 // than claiming that files changed.
 func TestRecordWithoutPermissionDigestIsDriftSuspect(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	addWord(t, root, "store-glanced", `echo '{"verdict": "pass", "observation": "fine"}'`+"\n")
 	used(t, root, "store-open | store-glanced")
@@ -431,6 +471,7 @@ func digestWithoutPermissions(t *testing.T, w dictionary.Word) string {
 // drift-suspect until it is onboarded again. A feature-map line no claim cites, or config.yaml,
 // changes neither.
 func TestEditingSharedWordFilesOrFrameMarksEveryWordDriftSuspect(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	used(t, root, "store-open | item-stored apple")
 	used(t, root, "store-open | item-stored pear")
@@ -477,6 +518,7 @@ func TestEditingSharedWordFilesOrFrameMarksEveryWordDriftSuspect(t *testing.T) {
 // An interpreter cache beside the shared helpers is derived from them and differs between
 // checkouts, so it drifts nothing.
 func TestInterpreterCacheBesideSharedWordFilesDriftsNothing(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	used(t, root, "store-open")
 	used(t, root, "store-open")
@@ -496,6 +538,7 @@ func TestInterpreterCacheBesideSharedWordFilesDriftsNothing(t *testing.T) {
 // Onboarding records the frame and the shared word files its trials ran with, so a change to
 // them while it runs records nothing.
 func TestBindingChangedDuringOnboardingRecordsNothing(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	used(t, root, "store-open")
 	used(t, root, "store-open")
@@ -512,6 +555,7 @@ func TestBindingChangedDuringOnboardingRecordsNothing(t *testing.T) {
 // A decision recorded before onboarding kept the frame and the shared word files cannot say the
 // word still runs with them, so the word is drift-suspect until it is onboarded again.
 func TestDecisionWithoutBindingIsDriftSuspect(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	used(t, root, "store-open")
 	used(t, root, "store-open")
@@ -539,6 +583,7 @@ func TestDecisionWithoutBindingIsDriftSuspect(t *testing.T) {
 // Rule: an outside curator judged a word without a claim with the helpers and frame of its
 // packet's time, so a change to either drifts the admitted word and voids a packet not yet judged.
 func TestWordWithoutClaimDriftsWithSharedWordFilesAndFrame(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	addWord(t, root, "store-glanced", `echo '{"verdict": "pass", "observation": "fine"}'`+"\n")
 	used(t, root, "store-open | store-glanced")
@@ -567,6 +612,7 @@ func TestWordWithoutClaimDriftsWithSharedWordFilesAndFrame(t *testing.T) {
 // A word without a claim keeps the older anchor: its whole feature-map section, or the whole
 // file for a sub-feature id.
 func TestWordWithoutClaimDriftsWithItsWholeSection(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	addWord(t, root, "store-glanced", `echo '{"verdict": "pass", "observation": "fine"}'`+"\n")
 	used(t, root, "store-open | store-glanced")
@@ -582,6 +628,7 @@ func TestWordWithoutClaimDriftsWithItsWholeSection(t *testing.T) {
 }
 
 func TestGapRecordsNoteWithoutTouchingVerifySkill(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	skill := filepath.Join(root, ".cursor")
 	before := tree(t, skill)
@@ -697,6 +744,7 @@ func unadmitted(t *testing.T, root, word string) {
 // Rule: only admitted words are skipped. A provisional word's results are recorded, but a chain
 // that holds one always runs live, even when every stamp matches.
 func TestChainWithProvisionalWordIsNeverSkipped(t *testing.T) {
+	t.Parallel()
 	root := product(t)
 	green(t, root, nil, chain)
 	record := green(t, root, nil, chain)
@@ -725,6 +773,7 @@ func TestChainWithProvisionalWordIsNeverSkipped(t *testing.T) {
 
 // Rule: a drift-suspect word always runs, although nothing its stamp covers changed.
 func TestChainWithDriftSuspectWordIsNeverSkipped(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	first := green(t, root, nil, chain)
 	equal(t, green(t, root, nil, chain).Skipped, true)
@@ -768,12 +817,13 @@ func TestChainWithDriftSuspectWordIsNeverSkipped(t *testing.T) {
 // Rule: a use is a green or red step in a live run that was itself green or red. Inconclusive
 // steps, inconclusive runs and skipped runs never drove the product to a verdict.
 func TestOnlyJudgedLiveRunsCountAsUses(t *testing.T) {
+	t.Parallel()
 	root := curated(t)
 	first := green(t, root, nil, chain)
 	equal(t, green(t, root, nil, chain).Skipped, true)
 	runJSON(t, root, map[string]string{"TALLY_SIMULATE_LOCK": "1"}, chain)
 	cleanup := filepath.Join(root, ".verilex", "frame", "cleanup")
-	appendTo(t, cleanup, "\nif os.environ.get(\"LEAK\"):\n    (Path(os.environ[\"VERILEX_EVIDENCE\"]) / \"key.pem\").write_text(\"-----BEGIN PRIVATE KEY-----\\n\")\n")
+	appendTo(t, cleanup, "\nif os.environ.get(\"LEAK\"):\n    (Path(os.environ[\"VERILEX_EVIDENCE\"]) / \"key.pem\").write_text(\""+fakeSecret("-----BEGIN PRIVATE", " KEY-----")+"\\n\")\n")
 	done, leaked := runJSON(t, root, map[string]string{"LEAK": "1"}, chain)
 	equal(t, done.code, 2)
 	equal(t, verdicts(leaked), []string{"green", "green", "green"})
@@ -788,4 +838,78 @@ func TestOnlyJudgedLiveRunsCountAsUses(t *testing.T) {
 	equal(t, verdicts(red), []string{"green", "red"})
 	onboard(t, root, "item-stored")
 	equal(t, decision(t, root, "item-stored").Uses["tally"], []string{first.Run, red.Run})
+}
+
+// Rule: an admission records the files the curator judged. A word file saved while admit runs,
+// as by an editor or another agent, is never stored as admitted: admit either refuses or keeps
+// the packet's digest, so check then reports the change. An editor here swaps a word file between
+// the reviewed text and an edited one every 2 ms while admit runs many times.
+func TestAdmitStoresTheDigestTheCuratorJudged(t *testing.T) {
+	root := product(t)
+	addWord(t, root, "store-glanced", `echo '{"verdict": "pass", "observation": "fine"}'`+"\n")
+	dir := filepath.Join(root, ".verilex", "words", "store-glanced")
+	input := filepath.Join(dir, "race-input")
+	write(t, input, "reviewed\n", 0o644)
+	for range 2 {
+		got := verilex(t, root, nil, "run", "store-open | store-glanced")
+		equal(t, got.code, 0)
+	}
+	prop := verilex(t, root, nil, "propose", "store-glanced")
+	equal(t, prop.code, 0)
+	var packet curation.Packet
+	if err := json.Unmarshal([]byte(read(t, regexp.MustCompile(`packet: (\S+)`).FindStringSubmatch(prop.stdout)[1])), &packet); err != nil {
+		t.Fatal(err)
+	}
+	file := verdict(t, root, `{"word": "store-glanced", "packet": "`+packet.ID+`", "verdict": "admit", "curator": "m"}`)
+
+	stop := make(chan struct{})
+	done := make(chan error)
+	go func() {
+		save := func(text string) error {
+			if err := writeNoFork(input+".new", []byte(text), 0o644); err != nil {
+				return err
+			}
+			return os.Rename(input+".new", input)
+		}
+		for {
+			for _, text := range []string{"edited\n", "reviewed\n"} {
+				select {
+				case <-stop:
+					done <- save("reviewed\n")
+					return
+				case <-time.After(2 * time.Millisecond):
+				}
+				if err := save(text); err != nil {
+					done <- err
+					return
+				}
+			}
+		}
+	}()
+	admitted := 0
+	for range 100 {
+		if err := os.Remove(filepath.Join(dir, "admission.json")); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if verilex(t, root, nil, "admit", "store-glanced", "--verdict", file).code != 0 {
+			continue
+		}
+		admitted++
+		var a lifecycle.Admission
+		if err := json.Unmarshal([]byte(read(t, filepath.Join(dir, "admission.json"))), &a); err != nil {
+			t.Fatal(err)
+		}
+		if a.WordDigest != packet.WordDigest {
+			close(stop)
+			<-done
+			t.Fatalf("admission %d stores word digest %s, not the judged %s", admitted, a.WordDigest, packet.WordDigest)
+		}
+	}
+	close(stop)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if admitted == 0 {
+		t.Fatal("no admit landed between the editor's saves, so the test proved nothing")
+	}
 }

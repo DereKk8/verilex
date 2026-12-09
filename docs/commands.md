@@ -17,13 +17,13 @@ Every command takes `--project <dir>` before the command name, the product check
 | `verilex usage [--json]` | Reads the durable cross-product usage ledger and totals, separate from proof stamps |
 | `verilex usage <run> --tokens <count> [--estimated]` | Attaches caller token cost without double-counting a run |
 | `verilex usage <run> --miss '<review>'` | Marks a green run as a miss found by later review |
-| `verilex cleanup <run>` | Tears down an instance kept with `--keep`, or left behind by a run whose process died; refuses a run that is still going |
+| `verilex cleanup <run>` | Tears down an instance kept with `--keep`, or left behind by a run whose process died; refuses a run that is still going. When tearing down shows the run's evidence cannot be trusted, it prints `cleanup: done; <run> is now inconclusive: <reason>` and exits `2`, also when it finishes a cleanup that was interrupted after it found a secret or finds a late secret on a run that was already inconclusive; otherwise it records the kept run's green steps in the ledger that run used, or in cleanup's own when the run's record holds passes but names no ledger; a run kept by a verilex from before kept runs waited for cleanup recorded its passes when it ran |
 | `verilex new <word> --implements <ref>` | Scaffolds a provisional word that implements a feature-map section |
 | `verilex onboard <word> [--json]` | Admits a word that proves a claim: checks its uses, mapping and evidence, matches its claim against the vocabulary, gates it on planted defects, and records the decision in `.verilex/grouping.yaml` |
 | `verilex onboard <word> --same-as <claim> \| --distinct` | Answers the decision request an undecided onboarding left: the word's claim says the same as that grouped claim, or stays a claim of its own |
 | `verilex index [<claim> [<word>]] [--json]` | Prints the word index for this product: active claims, a claim's words, or one word's details |
 | `verilex index --intent '<text>' [--json]` | Finds the claims an intent names |
-| `verilex index --changed <change>... [--json]` | Lists the claims a diff affects, for each known chain whether `plan` would run it, and the doc passages tied to those claims; for a changed doc, the claims its anchors name. A change is a file path, `config:<key>`, `image:<pin>` or `runbook:<ref>` |
+| `verilex index --changed <change>... [--json]` | Lists the claims a diff affects, for each known chain whether `plan` would run it, and the doc passages tied to those claims; for a changed doc, the claims its anchors name. A change is a file path, `config:<key>`, `image:<pin>` or `runbook:<ref>`. A relative path is read from the project root (`--project`), not from the working directory |
 | `verilex propose <word>` | Builds a curator packet for a word without a claim, used in at least two runs |
 | `verilex admit <word> --verdict <file>` | Records an outside curator's `admit` or `reject` verdict on such a packet |
 | `verilex gap '<description>'` | Notes a product moment the feature map has no section for |

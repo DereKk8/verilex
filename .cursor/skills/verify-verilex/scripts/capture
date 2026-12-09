@@ -4,21 +4,32 @@
 set -uo pipefail
 S="${1:?usage: capture SESSION LABEL CMD [ARG...]}"; label="${2:?missing LABEL}"; shift 2
 [ $# -gt 0 ] || { echo "capture: missing CMD" >&2; exit 2; }
+# A label names one evidence directory, so a / or an overlong name could never be created.
+case "$label" in *[!A-Za-z0-9._-]*|.*) echo "capture: LABEL must be letters, digits, '.', '_' or '-', not $label" >&2; exit 2 ;; esac
+[ "${#label}" -le 200 ] || { echo "capture: LABEL must be at most 200 characters" >&2; exit 2; }
 [ -f "$S/session" ] && [ -f "$S/owner" ] || { echo "capture: $S is not a verify-verilex session" >&2; exit 2; }
 evidence="$(sed -n 's/^evidence=//p' "$S/session")"
 # An operator may export a shared ledger or usage ledger for their own work; a session run must
 # never write there. A recipe that shares a ledger points it inside the session.
 for var in VERILEX_LEDGER VERILEX_USAGE_LEDGER; do
   case "${!var:-}" in
+    *..*) echo "capture: $var=${!var} names a parent directory; point it inside $S without .." >&2; exit 2 ;;
     ''|"$S"/*) ;;
     *) echo "capture: $var=${!var} is outside the session; unset it, or point it inside $S" >&2; exit 2 ;;
   esac
 done
+# VX_INSTANCE=<name> plays a stateless instance: a state home of its own under $S/instances.
+home="$S/home"
+if [ -n "${VX_INSTANCE:-}" ]; then
+  case "$VX_INSTANCE" in *[!A-Za-z0-9_-]*) echo "capture: VX_INSTANCE must be a plain name" >&2; exit 2 ;; esac
+  home="$S/instances/$VX_INSTANCE"
+fi
 # mkdir without -p claims the directory, so concurrent calls never share one. Calls started at
 # once may carry the same number under different labels.
 n=$(( $(find "$evidence" -mindepth 1 -maxdepth 1 -type d | wc -l) + 1 ))
 until dir="$evidence/$(printf '%03d' "$n")-$label" && mkdir "$dir" 2>/dev/null; do
   [ -d "$evidence" ] || { echo "capture: evidence directory $evidence is gone" >&2; exit 2; }
+  [ -e "$dir" ] || { echo "capture: cannot create $dir" >&2; exit 2; }
   n=$((n + 1))
 done
 q() { case "$1" in ''|*[!A-Za-z0-9_./=:@%+,-]*) printf "'%s'" "${1//\'/\'\\\'\'}" ;; *) printf %s "$1" ;; esac; }
@@ -34,12 +45,6 @@ for name in $(compgen -e | grep -E '^(TALLY_|VERILEX_|VX_)' | sort); do
     *) echo "$name=<withheld>" ;;
   esac
 done > "$dir/env"
-# VX_INSTANCE=<name> plays a stateless instance: a state home of its own under $S/instances.
-home="$S/home"
-if [ -n "${VX_INSTANCE:-}" ]; then
-  case "$VX_INSTANCE" in *[!A-Za-z0-9_-]*) echo "capture: VX_INSTANCE must be a plain name" >&2; exit 2 ;; esac
-  home="$S/instances/$VX_INSTANCE"
-fi
 (
   cd "$S/tally" || exit 2
   export VERILEX_HOME="$home" TALLY_STORES="$S/stores" XDG_CONFIG_HOME="$S/config" PATH="$S/bin:$PATH"

@@ -98,12 +98,12 @@ echo '{"verdict": "fail", "observation": "real", "preconditions_held": true}'
 			// While the link stays, every later run and management command refuses to follow it.
 			later := verilex(t, root, map[string]string{"VERILEX_HOME": home}, "run", "store-open")
 			equal(t, later.code, 2)
-			contains(t, later.stderr, "permission denied")
+			contains(t, later.stderr, linkRefusal)
 			equal(t, entries(t, outRuns), []string{record.Run})
 
 			listed := verilex(t, root, map[string]string{"VERILEX_HOME": home}, "runs")
 			equal(t, listed.code, 2)
-			contains(t, listed.stderr, "permission denied")
+			contains(t, listed.stderr, linkRefusal)
 
 			cleaned := verilex(t, root, map[string]string{"VERILEX_HOME": home}, "cleanup", record.Run)
 			equal(t, cleaned.code, 2)
@@ -136,9 +136,12 @@ echo '{"verdict": "pass", "observation": "real"}'
 
 		later := verilex(t, root, nil, "run", "store-open")
 		equal(t, later.code, 2)
-		contains(t, later.stderr, "permission denied")
+		contains(t, later.stderr, linkRefusal)
 	})
 }
+
+// linkRefusal is how verilex names a link it refuses on the state path. Issue #188.
+const linkRefusal = " is a link, and verilex does not follow links on its state path; set VERILEX_HOME to the real folder\n"
 
 // S1: A concurrent process swapping the evidence directory or stdout while verilex is scanning
 // cannot redirect reads, redactions or chmods outside the run, nor bypass a hidden secret for a

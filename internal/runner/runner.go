@@ -646,6 +646,11 @@ func cleanupAndRecord(project dictionary.Project, record *Record, runDir *dirFD)
 	return nil
 }
 
+// cleanupFault, when set, runs once cleanup has opened its own frame-cleanup folder, before the
+// teardown starts. Only the test build sets it (faults.go), to plant what a concurrent process can
+// plant in that window.
+var cleanupFault func(evidence string)
+
 func cleanupIn(project dictionary.Project, record *Record, runDir *dirFD, stepIDs map[string]dirID, env Env) error {
 	defer func() { _ = runDir.removeAll("pycache") }()
 	evName := "frame-cleanup"
@@ -712,16 +717,24 @@ func cleanupIn(project dictionary.Project, record *Record, runDir *dirFD, stepID
 			if err != nil {
 				return err
 			}
+			if evDir != nil && cleanupFault != nil {
+				cleanupFault(evDir.path)
+			}
 		}
 	}
+	defer func() { evDir.close() }()
 	moved := ""
 	var fallbackErr error
-	if replaced || blocked != "" {
-		var parent *dirFD
+	var parent *dirFD
+	defer func() {
+		if parent != nil {
+			_ = parent.removeAll("pycache")
+			parent.close()
+		}
+	}()
+	fallback := func() {
 		moved, parent, fallbackErr = privateCleanupDir(runDir.path, record.Run)
 		if fallbackErr == nil {
-			defer parent.close()
-			defer func() { _ = parent.removeAll("pycache") }()
 			evidence, pycache = filepath.Join(moved, evName), filepath.Join(moved, "pycache")
 			if evDir, err = parent.mkdirOpen(evName, 0700); err != nil {
 				moved, fallbackErr, evDir = "", err, nil
@@ -731,10 +744,21 @@ func cleanupIn(project dictionary.Project, record *Record, runDir *dirFD, stepID
 			evidence, pycache = "", ""
 		}
 	}
-	if evDir != nil {
-		defer evDir.close()
+	if replaced || blocked != "" {
+		fallback()
 	}
-	code, err := executeIn([]string{project.Frame("cleanup")}, evDir, environment(project, record, evidence, pycache, env), frameTimeout, "", false)
+	code, err := executeOrRefuse([]string{project.Frame("cleanup")}, evDir, environment(project, record, evidence, pycache, env), frameTimeout, "", false)
+	if errors.Is(err, errRecordRefused) && !replaced && blocked == "" {
+		// A process planted a link or other entry at a record in frame-cleanup after the check,
+		// so the teardown did not start: it runs again with its evidence in a new private folder.
+		evDir.close()
+		blocked = evName
+		fallback()
+		code, err = executeOrRefuse([]string{project.Frame("cleanup")}, evDir, environment(project, record, evidence, pycache, env), frameTimeout, "", false)
+	}
+	if errors.Is(err, errRecordRefused) {
+		code, err = ptr(2), nil
+	}
 	if err != nil {
 		return err
 	}
@@ -802,8 +826,12 @@ func cleanupIn(project dictionary.Project, record *Record, runDir *dirFD, stepID
 		record.Reason = ptr("cleanup exited " + exitText(code) + "; the instance may outlive the run")
 	}
 	if !kept {
+		// A run already inconclusive keeps its own cause, such as the word that replaced its
+		// evidence with a link, which is why that evidence did not survive.
+		if record.Verdict == nil || *record.Verdict != verdict.Inconclusive {
+			record.Reason = ptr("evidence did not survive cleanup")
+		}
 		record.Verdict = ptr(verdict.Inconclusive)
-		record.Reason = ptr("evidence did not survive cleanup")
 	}
 	if lingering != nil {
 		record.Verdict = ptr(verdict.Inconclusive)
@@ -1077,20 +1105,22 @@ func startCleanupIn(record *Record, runDir *dirFD, replaced bool) (bool, error) 
 	}
 	known := []HeldLeak{}
 	if record.Continues != "" {
+		// A run whose directory was replaced or removed ends inconclusive whatever the kept runs
+		// hold, so a kept record it cannot reach through the moved path never stops the teardown.
 		runsDir, err := openDir(filepath.Dir(runDir.path))
 		if err != nil {
-			return false, err
+			return false, unlessReplaced(err, replaced)
 		}
 		defer runsDir.close()
 		for previous := record.Continues; previous != ""; {
 			earlierDir, err := runsDir.openSubdir(previous)
 			if err != nil {
-				return false, err
+				return false, unlessReplaced(err, replaced)
 			}
 			earlier, err := readRecordIn(earlierDir, "run.json")
 			if err != nil {
 				earlierDir.close()
-				return false, err
+				return false, unlessReplaced(err, replaced)
 			}
 			for _, f := range earlier.Frame {
 				if f.Cause() != "" && (f.Exit == nil || *f.Exit != 0) {
@@ -1111,6 +1141,14 @@ func startCleanupIn(record *Record, runDir *dirFD, replaced bool) (bool, error) 
 		return false, err
 	}
 	return false, nil
+}
+
+// unlessReplaced is err, or nil when the run directory was replaced or removed.
+func unlessReplaced(err error, replaced bool) error {
+	if replaced {
+		return nil
+	}
+	return err
 }
 
 // present reports whether name exists inside dir (or cannot be confirmed absent).

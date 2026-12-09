@@ -26,6 +26,20 @@ on a red or inconclusive run and on drift. Onboard a changed canary word with th
 Its `canary-guards` step (`scripts/canary-guards`) replays known attacks on the canary step, each on a scratch
 copy of the checkout, and each must fail it.
 
+Its `secrets` step scans each commit a branch adds over `origin/main` with a pinned
+[gitleaks](https://github.com/gitleaks/gitleaks), and fails on a secret literal: gitleaks' default rules, plus
+the rules in `.gitleaks.toml` for a quoted literal under a secret-named key, alone, as any item of a list on the
+key's line, or as a `- item` of a block list added with its key, with no unchanged line between them, such as
+`secret_patterns`; a quote may be escaped, as in YAML inside a Go string. The step does not catch a block list
+built from joined line strings (Go `strings.Join`, Python `'\n'.join`), a concatenated string line that starts
+with `+`, or a part of a Go raw string; [#222](https://github.com/DereKk8/verilex/issues/222) tracks widening
+the rules. A merge of more than two parents is
+refused, and a git error or a killed git fails the step. A test that needs a made-up secret builds it at run time from parts, with `fakeSecret` in
+`tests/`, so no commit holds it whole. The step ignores `gitleaks:allow` comments and refuses a
+`.gitleaksignore`: an exception goes in `.gitleaks.toml`, with the reason its match is no secret.
+Its `secrets-check` step (`scripts/secrets-check`) runs the scan on scratch repositories: each made-up secret
+must fail it, and each joined one must pass.
+
 ## How verilex is tested
 
 Verilex has two kinds of security evidence. Each has its own test method.

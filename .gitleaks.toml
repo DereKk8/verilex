@@ -35,10 +35,11 @@ keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
 # A flow list on the key's line: `secret_patterns: ['a', 'b']`, JSON `"secret_patterns":["a","b"]`, or a Go
 # slice `secretPatterns := []string{"a", "b"}`. The list ends at the first `]` or `}` outside a quoted item;
 # an item may hold escaped quotes (`"key=\"[a-z]+\""`), also one level deeper in a Go string (`\\\"`).
+# A quote that opens no quoted item on the line, as in an unquoted `don't`, is read as a plain character.
 [[rules]]
 id = "secret-named-flow-list"
 description = "A candidate in a flow list under a secret-named key"
-regex = '''(?i)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}\\?['"]?[ \t]*(?::|=|=>|:=)[ \t]*(?:(?:\[[\w.]*\])+[\w.*]*[ \t]*)?[\[{]((?:\\"(?:[^"\\\n]|\\\\\\"|\\\\\\\\|\\[^"\\\n])*\\"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`[^`\n]*`|\\[^"\n]|[^'"`\\\]}\n])+)'''
+regex = '''(?i)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}\\?['"]?[ \t]*(?::|=|=>|:=)[ \t]*(?:(?:\[[\w.]*\])+[\w.*]*[ \t]*)?[\[{]((?:\\"(?:[^"\\\n]|\\\\\\"|\\\\\\\\|\\[^"\\\n])*\\"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`[^`\n]*`|\\[^"\n]|[^'"`\\\]}\n]|['"`])+)'''
 keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
 
     # Every candidate is a lowercase identifier with a separator, a path or an environment variable name.
@@ -50,7 +51,7 @@ keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
 [[rules]]
 id = "secret-named-flow-list-literal"
 description = "A candidate in a flow list under a secret-named key, with a backslash literal in single quotes"
-regex = '''(?i)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}\\?['"]?[ \t]*(?::|=|=>|:=)[ \t]*(?:(?:\[[\w.]*\])+[\w.*]*[ \t]*)?[\[{]((?:\\"(?:[^"\\\n]|\\\\\\"|\\\\\\\\|\\[^"\\\n])*\\"|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|`[^`\n]*`|\\[^"\n]|[^'"`\\\]}\n])+)'''
+regex = '''(?i)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}\\?['"]?[ \t]*(?::|=|=>|:=)[ \t]*(?:(?:\[[\w.]*\])+[\w.*]*[ \t]*)?[\[{]((?:\\"(?:[^"\\\n]|\\\\\\"|\\\\\\\\|\\[^"\\\n])*\\"|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|`[^`\n]*`|\\[^"\n]|[^'"`\\\]}\n]|['"`])+)'''
 keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
 
     # Every candidate is a lowercase identifier with a separator, a path or an environment variable name.

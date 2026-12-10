@@ -138,7 +138,13 @@ func TestContinuedRunWithReplacedRunsFolderTearsDown(t *testing.T) {
 			plantingWord(t, root, `folder=`+folder+`
 mv "$folder" "$folder.gone"
 ln -s "$folder.gone" "$folder"`)
-			done := verilex(t, root, nil, "run", "--json", "--continue", kept.Run, "store-open | store-glanced")
+			// The runs folder is a link, so the cleanup evidence falls back to the temp directory:
+			// this test's own, so no run of the suite leaves it behind.
+			tmp, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := verilex(t, root, map[string]string{"TMPDIR": tmp}, "run", "--json", "--continue", kept.Run, "store-open | store-glanced")
 			equal(t, done.code, 2)
 			equal(t, stores(t, root), []string{})
 			var record runner.Record
@@ -147,7 +153,7 @@ ln -s "$folder.gone" "$folder"`)
 			}
 			equal(t, record.Cleanup, "done")
 			equal(t, *record.Verdict, "inconclusive")
-			contains(t, *record.Reason, "run directory was replaced or removed; ")
+			contains(t, *record.Reason, "run directory was replaced or removed; cleanup evidence in "+filepath.Join(tmp, "verilex-cleanup-"))
 		})
 	}
 }

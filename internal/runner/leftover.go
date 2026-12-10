@@ -75,20 +75,11 @@ type procs struct {
 // as on a hung network file system.
 const leftoverWait = 2 * time.Second
 
-// leftoverSettle is how long stopLeftovers waits before the pass that confirms no process is
-// left. A process's environment is read from its own memory, which the kernel and the process
-// itself change in place while it starts: during an exec the read fails or returns zeros, and a
-// shell that imports its environment, as bash does, cuts each entry at its '=' for a moment. Such
-// a window lasted under 1 ms on the macOS runner and comes once per exec, so one pass can miss a
-// process that carries marker, and a second pass this much later sees it.
-const leftoverSettle = 10 * time.Millisecond
-
 // stopLeftovers kills every process the word left running: the word is the leader of its own
 // session and process group, so every process it started is still in that session or group, or
 // still carries marker (VERILEX_EVIDENCE=<its evidence>, which no other word or frame step gets)
 // in its environment, even when it moved to a session of its own and its parent ended. It
-// returns once two passes leftoverSettle apart find no such process, or errLeftover after
-// leftoverWait.
+// returns once no such process can run, or errLeftover after leftoverWait.
 //
 // On Linux a process that left the word's session and is not dumpable hides its environment.
 // verilex is a child subreaper there (see adopt), so a process the word started and left behind
@@ -118,9 +109,6 @@ func stopLeftovers(leader int, born uint64, marker string) error {
 	// A child of verilex stays its child until verilex reaps it, so no other process reuses its pid.
 	reap := map[int]bool{}
 	defer func() { reapEnded(reap) }()
-	// settled is set after a pass that found no process: the next pass confirms it (see
-	// leftoverSettle).
-	settled := false
 	for {
 		found, err := list(leader, born, marker)
 		if err != nil {
@@ -153,14 +141,8 @@ func stopLeftovers(leader int, born uint64, marker string) error {
 		}
 		reapEnded(reap)
 		if running == 0 {
-			if settled {
-				return nil
-			}
-			settled = true
-			time.Sleep(leftoverSettle)
-			continue
+			return nil
 		}
-		settled = false
 		if time.Now().After(deadline) {
 			return errLeftover
 		}

@@ -67,7 +67,7 @@ func TestLeftoversIgnoresObserverArg(t *testing.T) {
 // startShell runs a shell script with the environment env and $0 set to name, and returns its pid
 // once the shell runs the script. Until then the process is starting: /bin/sh execs the selected
 // shell, which imports its environment, and a read of its environment can miss marker (see
-// leftoverSettle).
+// https://github.com/DereKk8/verilex/issues/255).
 func startShell(t *testing.T, env []string, script, name string) int {
 	t.Helper()
 	cmd := exec.Command("/bin/sh", "-c", "echo started; "+script, name)

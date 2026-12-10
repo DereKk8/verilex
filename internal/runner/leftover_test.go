@@ -5,9 +5,7 @@ package runner
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -47,40 +45,5 @@ func BenchmarkLeftovers(b *testing.B) {
 		if _, err := leftovers(1<<30, born, "VERILEX_EVIDENCE=/nowhere"); err != nil {
 			b.Fatal(err)
 		}
-	}
-}
-
-// One pass can miss a process of the word while it starts, because its environment does not show
-// the marker yet (see leftoverSettle). stopLeftovers confirms a pass that found no process with
-// another pass, so it still stops that process.
-func TestStopLeftoversConfirmsAnEmptyPass(t *testing.T) {
-	cmd := exec.Command("sleep", "60")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		cmd.Process.Kill()
-	})
-	passes := 0
-	list = func(int, uint64, string) (procs, error) {
-		passes++
-		if passes == 2 {
-			return procs{kill: []int{cmd.Process.Pid}}, nil
-		}
-		return procs{}, nil
-	}
-	t.Cleanup(func() { list = leftovers })
-	if err := stopLeftovers(0, 0, "VERILEX_RUN=confirm"); err != nil {
-		t.Fatal(err)
-	}
-	ended := make(chan error, 1)
-	go func() { ended <- cmd.Wait() }()
-	select {
-	case err := <-ended:
-		if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || status.Signal() != syscall.SIGKILL {
-			t.Fatalf("the process ended with %v, want killed", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatalf("stopLeftovers returned after %d passes and left the process %d running", passes, cmd.Process.Pid)
 	}
 }

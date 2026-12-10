@@ -13,9 +13,8 @@ const zombie = 5
 
 // leftovers lists the processes that can still run and are in the leader's session or process
 // group (when leader is not 0) or carry marker in their environment. A process that ends while it
-// is read is skipped, and so is one whose environment this user may not read or that is starting,
-// so its environment does not show marker yet (see leftoverSettle). It lists no hidden process, so
-// it ignores born.
+// is read is skipped, and so is one whose environment this user may not read. It lists no hidden
+// process, so it ignores born.
 func leftovers(leader int, _ uint64, marker string) (procs, error) {
 	all, err := unix.SysctlKinfoProcSlice("kern.proc.all")
 	if err != nil {

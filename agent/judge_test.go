@@ -162,7 +162,7 @@ func TestJudgmentIsReusedUntilItsStampDrifts(t *testing.T) {
 			}
 		}, []string{"--intent", apple, "--judge", judgeCopy}, 8},
 		{"a damaged judgment is not trusted", func() {
-			paths, err := filepath.Glob(filepath.Join(judgments, "*", "*.json"))
+			paths, err := globUnder(judgments, "*/*.json")
 			if err != nil || len(paths) == 0 {
 				t.Fatalf("no stored judgments: %v", err)
 			}

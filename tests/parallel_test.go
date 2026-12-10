@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DereKk8/verilex/internal/glob"
 	"github.com/DereKk8/verilex/internal/runner"
 )
 
@@ -31,7 +32,7 @@ func held(t *testing.T, holding string, n int) []string {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		names, err := filepath.Glob(filepath.Join(holding, "*"))
+		names, err := glob.Under(holding, "*")
 		if err != nil {
 			t.Fatal(err)
 		}

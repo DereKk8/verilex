@@ -19,6 +19,7 @@ import (
 
 	// Track the compiled CLI in Go's test cache even though tests drive its binary.
 	_ "github.com/DereKk8/verilex/internal/cli"
+	"github.com/DereKk8/verilex/internal/glob"
 	"github.com/DereKk8/verilex/internal/runner"
 )
 
@@ -161,7 +162,7 @@ func command(root string, env map[string]string, args ...string) (*exec.Cmd, *st
 
 func lastRun(t *testing.T, root string) runner.Record {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(filepath.Dir(root), "state", "tally", "runs", "*", "run.json"))
+	paths, err := glob.Under(filepath.Join(filepath.Dir(root), "state", "tally", "runs"), "*/run.json")
 	if err != nil || len(paths) != 1 {
 		t.Fatalf("expected one run: %v %v", paths, err)
 	}
@@ -384,7 +385,7 @@ func TestRelativeStateHomeCleansUpFromAnotherDirectory(t *testing.T) {
 	done := verilex(t, root, map[string]string{"VERILEX_HOME": "../home"}, "run", "store-open", "--keep")
 	equal(t, done.code, 0)
 	equal(t, len(stores(t, root)), 1)
-	runs, err := filepath.Glob(filepath.Join(home, "tally", "runs", "*", "run.json"))
+	runs, err := glob.Under(filepath.Join(home, "tally", "runs"), "*/run.json")
 	if err != nil || len(runs) != 1 {
 		t.Fatalf("expected one run under the home: %v %v", runs, err)
 	}

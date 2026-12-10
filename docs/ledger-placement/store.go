@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DereKk8/verilex/internal/glob"
 	"github.com/DereKk8/verilex/internal/ledger"
 	"github.com/DereKk8/verilex/internal/stamp"
 )
@@ -67,7 +68,7 @@ func main() {
 	}
 	wg.Wait()
 	total := time.Since(start)
-	files, _ := filepath.Glob(filepath.Join(*dir, "ledger", "passes", "*", "*.json"))
+	files, _ := glob.Under(filepath.Join(*dir, "ledger", "passes"), "*/*.json")
 	pct := func(d []time.Duration, p float64) string {
 		slices.Sort(d)
 		return fmt.Sprintf("%.2fms", float64(d[int(float64(len(d)-1)*p)].Microseconds())/1000)

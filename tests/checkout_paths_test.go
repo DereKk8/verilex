@@ -1199,3 +1199,51 @@ func stampNamed(t *testing.T, stamps []string, name string) string {
 	t.Fatalf("no stamp for %s in %v", name, stamps)
 	return ""
 }
+
+// A checkout path holding [, * or ? is a path, never a glob pattern: verilex loads the
+// checkout's own words and claims, not none and not a sibling checkout's. Issue #242.
+func TestCheckoutPathWithGlobCharactersLoadsItsOwnWords(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"tally[1]", "tally[old", "tally*", "tally?"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			built := curated(t)
+			// The sibling tally1 matches tally[1], tally* and tally?, read as patterns.
+			sibling := filepath.Join(filepath.Dir(built), "tally1")
+			copyTree(t, built, sibling)
+			root := filepath.Join(filepath.Dir(built), name)
+			if err := os.Rename(built, root); err != nil {
+				t.Fatal(err)
+			}
+			green(t, root, nil, chain)
+			equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (3 admitted)\n")
+			// The checkout's claims are its own too: the sibling's claims are not needed.
+			if err := os.RemoveAll(filepath.Join(sibling, ".verilex", "claims")); err != nil {
+				t.Fatal(err)
+			}
+			equal(t, verilex(t, root, nil, "check").stdout, "check: no drift (3 admitted)\n")
+			run := filepath.Join(root, ".verilex", "words", "item-listed", "run")
+			edit(t, run, "name = sys.argv[1]\n", "name = sys.argv[1]\nresult(\"fail\", preconditions_held=True, detail=\"the checkout's own word\")\n")
+			done := verilex(t, root, nil, "run", "--fresh", chain)
+			equal(t, done.code, 1)
+			contains(t, done.stdout, "red  item-listed apple: the checkout's own word")
+		})
+	}
+}
+
+// A usage ledger path holding [ is a path, never a glob pattern: usage reads the caller's token
+// notes from it instead of refusing or dropping them. Issue #242.
+func TestUsageLedgerPathWithGlobCharactersKeepsItsNotes(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"usage[1]", "usage[old"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := product(t)
+			env := map[string]string{"VERILEX_USAGE_LEDGER": filepath.Join(filepath.Dir(root), name)}
+			equal(t, verilex(t, root, env, "run", chain).code, 0)
+			id := lastRun(t, root).Run
+			equal(t, verilex(t, root, env, "usage", id, "--tokens", "150").code, 0)
+			equal[any](t, usageJSON(t, root, env)["totals"].(map[string]any)["tokens"], float64(150))
+		})
+	}
+}

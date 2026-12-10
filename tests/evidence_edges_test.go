@@ -144,8 +144,13 @@ func TestContinuedRunWithReplacedRunsFolderTearsDown(t *testing.T) {
 			plantingWord(t, root, `folder=`+folder+`
 mv "$folder" "$folder.gone"
 ln -s "$folder.gone" "$folder"`)
-			// The moved runs folder sends cleanup's evidence to TMPDIR, so the test gives it its own (#235 V2).
-			done := verilex(t, root, map[string]string{"TMPDIR": t.TempDir()}, "run", "--json", "--continue", kept.Run, "store-open | store-glanced")
+			// The moved runs folder sends cleanup's evidence to TMPDIR, so the test gives it its own
+			// (#235 V2), resolved so the reason below can name it.
+			tmp, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := verilex(t, root, map[string]string{"TMPDIR": tmp}, "run", "--json", "--continue", kept.Run, "store-open | store-glanced")
 			equal(t, done.code, 2)
 			equal(t, stores(t, root), []string{})
 			var record runner.Record
@@ -154,7 +159,7 @@ ln -s "$folder.gone" "$folder"`)
 			}
 			equal(t, record.Cleanup, "done")
 			equal(t, *record.Verdict, "inconclusive")
-			contains(t, *record.Reason, "run directory was replaced or removed; ")
+			contains(t, *record.Reason, "run directory was replaced or removed; cleanup evidence in "+filepath.Join(tmp, "verilex-cleanup-"))
 		})
 	}
 }

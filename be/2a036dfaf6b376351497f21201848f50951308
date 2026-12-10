@@ -1,0 +1,135 @@
+{
+ "version": 1,
+ "summary": "The evidence scan finds built-in secrets in windows of about a million runes, runs project secret_patterns whole only on files up to 16 MiB, and names any entry it cannot read and scans the rest (issue 177, rebuilt from PR 182 with its S3 and S5 fixes); the ZT 238 fix round makes the rewrite copy only the bytes the scan read, in 64 KiB blocks, and turns a file a live writer changed into the marker (S4, S3, D1); a change between the scan's reads never keeps a secret any read found (ZT S1 of the re-check at ccb7d70).",
+ "files": [
+  {
+   "path": "internal/runner/secrets.go",
+   "summary": "secrets.go owns finding and redacting secrets in a text: built-in patterns in windows, project patterns whole up to projectCap.",
+   "annotations": [
+    {
+     "newRange": [
+      30,
+      42
+     ],
+     "summary": "builtinParts splits each built-in pattern into a bounded head plus a token tail class or a key END line.",
+     "rationale": "A head never reads more than guard runes, so a window decides it; the unbounded parts (a token's greedy tail, a key body to END or EOF) continue across windows. As one regex each part list equals the old secretPatterns, which secrets_test.go keeps verbatim as the oracle.",
+     "author": "fm/verilex-scan-memory"
+    },
+    {
+     "newRange": [
+      44,
+      58
+     ],
+     "summary": "window, guard, context and projectCap set the memory bound and the windows' decision rules.",
+     "rationale": "guard 64 is above the longest head read (40 runes); mutating it to 36 makes TestWindowedScanMatchesTheWholeText fail. context 16 is above the longest bounded lookbehind (10 runes); 9 fails the test. A window grows past its size only for runs of [A-Z ] or of 2 and 5 longer than a window, which no real log holds.",
+     "author": "fm/verilex-scan-memory"
+    },
+    {
+     "newRange": [
+      287,
+      330
+     ],
+     "summary": "findBuiltins accepts a match only when every attempt that could start before it was decided inside the window.",
+     "rationale": "Attempts starting at or past cut (hi - guard) wait for the next window, and keep holds the lookbehind context of every pattern's next search, so the matches equal the whole-text ones. Verified by the differential test over 500 random texts, 300 lookbehind offsets and 8 decoder chunk offsets at windows 80, 97 and 1 Mi runes, and by 11 mutations that each make it fail.",
+     "author": "fm/verilex-scan-memory"
+    },
+    {
+     "newRange": [
+      335,
+      362
+     ],
+     "summary": "fill reads past a trailing [A-Z ] run and 4 more runes, so key head and END attempts before cut are decided.",
+     "rationale": "A key line's [A-Z ]* run is unbounded; ending a window after a non-[A-Z ] rune plus the 5-dash check keeps the regex result exact. Removing the extension fails the differential test.",
+     "author": "fm/verilex-scan-memory"
+    },
+    {
+     "newRange": [
+      431,
+      439
+     ],
+     "summary": "lookbehind keeps runes back to a non-2/5 rune because tokenStart's %(?:25)* lookbehind reads such a run whole.",
+     "rationale": "Without it a token after a long %2525... chain is missed at a window start; the no-25-run mutation fails the test.",
+     "author": "fm/verilex-scan-memory"
+    },
+    {
+     "newRange": [
+      171,
+      241
+     ],
+     "summary": "find runs built-ins streaming, then project patterns whole only when the text is at most projectCap.",
+     "rationale": "Project patterns can depend on the whole text, so the chosen design runs them whole up to a cap and makes the step inconclusive above it. The 16 MiB cap bounds that pass at about 208 MiB; the cap value is this branch's choice. find takes the stat size only to size buffers and never seeks to the end, because procfs files refuse that (ZT S5, TestLinkToProcfsFileInEvidenceIsScanned). The first built-in pass hashes (SHA-256) and counts the bytes it reads; the escape pass and the project pass read only that many again and return errChanged when the hash differs, so no pass scans bytes another pass did not see (ZT S4, TestScanOfATextThatChangesBetweenReadsIsChanged). Re-check of ccb7d70 (ZT S1): a change a later read sees now makes a text in which any read found a secret whole, so the file becomes the marker and the leak is named; a text with no secret found is scanned again up to scanAttempts (3) times, then errChanged. Verified by TestScanOfATextThatChangesBetweenReadsNeverKeepsAFoundSecret (15 cases, 12 fail on ccb7d70) and live-writer drives: jsonrewrite 0 cleartext in 10 kept runs on the fix, 30000 cleartext lines in 6 of 10 on ccb7d70, 0 on main.",
+     "author": "fm/verilex-scan-memory"
+    },
+    {
+     "newRange": [
+      108,
+      116
+     ],
+     "summary": "unchecked names the unscanned project patterns by place, secret_patterns[0] and a count, never by their text.",
+     "rationale": "A literal pattern is the secret itself, so quoting it leaked it into output, run.json and the usage ledger (ZT S3). TestOverTheCapReasonNeverQuotesAProjectPattern walks the state dir and output for the literal; with the old text it finds run.json, usage run.json and stdout.",
+     "author": "fm/verilex-scan-memory"
+    },
+    {
+     "newRange": [
+      129,
+      169
+     ],
+     "summary": "finding records the size and SHA-256 of the bytes the scan read; reread and same let a later read prove it sees those bytes.",
+     "rationale": "SHA-256, not a length or mtime check, because a truncate-and-regrow keeps the length and mtime can be coarse; it costs about 2.6 GB/s here against a regex scan of tens of MB/s, so under 5% of a scan. Appended bytes past size are outside the text, so a growing log is not a change.",
+     "author": "fm/verilex-scan-memory-2"
+    },
+    {
+     "newRange": [
+      516,
+      562
+     ],
+     "summary": "writeRedacted copies exactly the scanned bytes through 64 KiB buffers and checks their hash, returning errChanged for a short or different file.",
+     "rationale": "Copying only f.size bytes keeps lines a live server appends after the scan out of the redacted file (ZT S3: 0 cleartext lines in 4 kept runs on the fix, about 48 on 83cd3a0). The buffers remove one read and one write syscall per span (ZT D1): TestRedactedCopyReadsAndWritesInBlocks counts 29538 reads on 83cd3a0 and at most 17 now; 64 MiB auth log drive 13.3 s fix, 65 s 83cd3a0, 13.5 s main. The writer is wrapped in a plain io.Writer so bufio never hands a span gap straight to the file.",
+     "author": "fm/verilex-scan-memory-2"
+    }
+   ]
+  },
+  {
+   "path": "internal/runner/evidence.go",
+   "summary": "evidence.go streams each evidence entry through secrets.find and its redacted copy, names a file over the project cap, and names any entry it cannot read.",
+   "annotations": [
+    {
+     "newRange": [
+      39,
+      46
+     ],
+     "summary": "Scan.Cause names an unread entry with its read error, and a Large file with the unchecked project pattern and the 16 MiB cap.",
+     "rationale": "Cause order stays Leak, Unread, then Large, so a real leak is still named first. Covered by TestEvidenceOverTheCapIsNotScannedForProjectPatterns through the binary.",
+     "author": "fm/verilex-scan-memory"
+    },
+    {
+     "newRange": [
+      342,
+      371
+     ],
+     "summary": "scanEntry replaces a file that changed during every scan with the marker and names it unread, and rewrites a found file through writeRedacted.",
+     "rationale": "A live writer, such as a server the launch left running, can truncate or rewrite the file between the scan and the rewrite; the bytes it holds then were never scanned, so only the marker stays and the scan goes on, where 83cd3a0 stopped with rename: EOF and left later files in cleartext (ZT S4). Verified by TestRedactionKeepsOnlyTheBytesTheScanRead (fails on 83cd3a0) and a product drive: 0 of 41 runs with EOF on the fix, 2 of 41 with EOF and a cleartext z.log on 83cd3a0. A file that changed during all three scans (errChanged) is also replaced with the marker, without a hold because no leak is named, so a secret only a later read could find never stays. Trade-off: a clean file a live server rewrites in place faster than a scan is inconclusive with its content replaced, where main reads one snapshot and is green (jsoncounter drive: fix marker + unread in 4 of 4, main green). Verified by TestAFileALiveWriterKeepsRewritingKeepsNoSecret (writer process; fails on ccb7d70).",
+     "author": "fm/verilex-scan-memory-2"
+    },
+    {
+     "newRange": [
+      471,
+      473
+     ],
+     "summary": "redactValue replaces a reported string over the cap without counting it as a match.",
+     "rationale": "Counting it would replace the whole stdout and rename the cause to a leak; the stdout scan already names the cap. Removing the rule fails TestEvidenceOverTheCapIsNotScannedForProjectPatterns.",
+     "author": "fm/verilex-scan-memory"
+    },
+    {
+     "newRange": [
+      51,
+      91
+     ],
+     "summary": "unreadErr and unreadable mark open, listing, seek or read errors on an entry as unread, so the tree walk continues.",
+     "rationale": "A link to /proc/self/mem (EIO) or /sys/class/net/lo/speed (EINVAL) stopped the walk, leaving a later secret on disk and making verilex cleanup refuse forever (ZT S5). Only errors scanEntry and tree wrap with unread count; the redacted copy, renames and a hold still stop the scan. Verified by TestEvidenceEntryThatFailsOnReadIsNamedAndTheScanGoesOn, TestCleanupScansPastAFrameEntryThatFailsOnRead (both failed before the fix) and TestUnreadableIsAnyErrorReadingTheEntry.",
+     "author": "fm/verilex-scan-memory"
+    }
+   ]
+  }
+ ]
+}

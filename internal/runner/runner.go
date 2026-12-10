@@ -464,6 +464,10 @@ func (r *Run) words(p Plan) error {
 	return nil
 }
 
+// wordFault, when set, runs once a word's evidence folder is made, before the word starts. Only the
+// test build sets it (faults.go), to change what a concurrent process can change in that window.
+var wordFault func(evidence string)
+
 func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord, error) {
 	evName := fmt.Sprintf("%02d-%s", index, step.Word.Name)
 	evidence := filepath.Join(r.record.Dir, evName)
@@ -492,7 +496,16 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 	}
 	defer evDir.close()
 	r.stepIDs[evName] = evDir.id
-	code, err := executeIn(append([]string{step.Word.Run()}, step.Argv...), evDir, environment(r.project, &r.record, evidence, r.record.pycache(), r.env), step.Word.Timeout, string(stdin), true)
+	if wordFault != nil {
+		wordFault(evDir.path)
+	}
+	code, err := executeOrRefuse(append([]string{step.Word.Run()}, step.Argv...), evDir, environment(r.project, &r.record, evidence, r.record.pycache(), r.env), step.Word.Timeout, string(stdin), true)
+	// A word whose evidence folder or records were refused never started: it is inconclusive,
+	// and its own folder is the cause, never a stdout it had no chance to write.
+	refused := errors.Is(err, errRecordRefused)
+	if refused {
+		code, err = ptr(2), nil
+	}
 	// The word may have taken the owner's access to the run directory away; verilex owns it.
 	r.dir.restoreOwnerAccess()
 	lingering := errors.Is(err, errLeftover)
@@ -504,7 +517,7 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 	// directory or any ancestor was swapped, stdout is not trusted as the word's report.
 	pathOK := evDir.verify() == nil
 	var written, stdout []byte
-	if code != nil && pathOK {
+	if code != nil && pathOK && !refused {
 		// A link or a log the word closed is not its report; the scan below still runs, so a
 		// closed log is repaired, scanned and its siblings' secrets redacted.
 		if written, err = evDir.readFileNoFollow("stdout"); err != nil && !errors.Is(err, errLink) && !errors.Is(err, fs.ErrPermission) {
@@ -515,6 +528,9 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 	found, err := scanDir(evDir, r.patterns, nil)
 	if err != nil {
 		return WordRecord{}, err
+	}
+	if refused && found.Cause() == "" {
+		found.Unread = evName
 	}
 	if code != nil && len(written) > 0 {
 		if stdout, err = evDir.readFileNoFollow("stdout"); err != nil {
@@ -764,7 +780,14 @@ func cleanupIn(project dictionary.Project, record *Record, runDir *dirFD, stepID
 		evDir.close()
 		// With no private folder, fallback leaves evDir as it is: the step then runs with no
 		// evidence, never on the closed handle.
-		evDir, blocked = nil, evName
+		// A run directory a process replaced or moved after the check is a replacement, named
+		// as one, not a blocked frame-cleanup.
+		evDir = nil
+		if runDir.verify() != nil {
+			replaced = true
+		} else {
+			blocked = evName
+		}
 		fallback()
 		code, err = executeOrRefuse([]string{project.Frame("cleanup")}, evDir, environment(project, record, evidence, pycache, env), frameTimeout, "", false)
 	}

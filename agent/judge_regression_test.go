@@ -85,7 +85,7 @@ func TestJudgeAnswerSchemaIsEnforcedBeforeStartingTheBrain(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(run.root, "brain", "home", "started")); !os.IsNotExist(err) {
 					t.Errorf("brain started on malformed answer: %v", err)
 				}
-				paths, err := filepath.Glob(filepath.Join(dir, "judgments", "*", "*.json"))
+				paths, err := globUnder(filepath.Join(dir, "judgments"), "*/*.json")
 				if err != nil || len(paths) != 0 {
 					t.Errorf("malformed answer stored: %v (%v)", paths, err)
 				}
@@ -95,7 +95,7 @@ func TestJudgeAnswerSchemaIsEnforcedBeforeStartingTheBrain(t *testing.T) {
 				if control.code != 0 || control.stdout != string(green) || control.home(t, "started") != "" {
 					t.Fatalf("valid answer: exit %d\nstdout: %s\nstderr: %s", control.code, control.stdout, control.stderr)
 				}
-				paths, err = filepath.Glob(filepath.Join(dir, "judgments", "*", "*.json"))
+				paths, err = globUnder(filepath.Join(dir, "judgments"), "*/*.json")
 				if err != nil || len(paths) != 1 {
 					t.Fatalf("valid judgment files: %v (%v)", paths, err)
 				}
@@ -236,7 +236,7 @@ func TestUnstoredCautiousAnswerBeatsAFullStoredMeanwhile(t *testing.T) {
 		t.Fatalf("uncontested full: exit %d\nstdout: %s\nstderr: %s", full.code, full.stdout, full.stderr)
 	}
 	// The none launcher's store stays readable but no longer takes a new judgment.
-	keys, err := filepath.Glob(filepath.Join(dir, "judgments", "*"))
+	keys, err := globUnder(filepath.Join(dir, "judgments"), "*")
 	if err != nil || len(keys) != 1 {
 		t.Fatalf("judgment keys: %v (%v)", keys, err)
 	}
@@ -255,7 +255,7 @@ func TestUnstoredCautiousAnswerBeatsAFullStoredMeanwhile(t *testing.T) {
 	if _, err = os.Stat(filepath.Join(none.root, "brain", "home", "started")); !os.IsNotExist(err) {
 		t.Fatalf("unstored none started the brain: %v", err)
 	}
-	if paths, _ := filepath.Glob(filepath.Join(keys[0], "*.json")); len(paths) != 1 {
+	if paths, _ := globUnder(keys[0], "*.json"); len(paths) != 1 {
 		t.Fatalf("the read-only key took a judgment: %v", paths)
 	}
 }
@@ -358,7 +358,7 @@ func TestJudgeReplacedWhileTheLauncherRunsIsNotStamped(t *testing.T) {
 	if _, err = os.Stat(filepath.Join(first.root, "brain", "home", "started")); !os.IsNotExist(err) {
 		t.Fatalf("replaced judge started the brain: %v", err)
 	}
-	if paths, _ := filepath.Glob(filepath.Join(dir, "judgments", "*", "*.json")); len(paths) != 0 {
+	if paths, _ := globUnder(filepath.Join(dir, "judgments"), "*/*.json"); len(paths) != 0 {
 		t.Fatalf("replaced judge's answer stored: %v", paths)
 	}
 	second := launchKeptEnv(t, dir, gated, brain, []string{"JUDGE_GATE=" + dir}, args...)

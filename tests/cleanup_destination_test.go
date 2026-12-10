@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/DereKk8/verilex/internal/glob"
 	"github.com/DereKk8/verilex/internal/runner"
 )
 
@@ -201,7 +202,7 @@ func TestClosedFullRecordDirectoryIsNotOpened(t *testing.T) {
 		plant := `rm -f "$run/` + name + `" && mkdir "$run/` + name + `" && : > "$run/` + name + `/x" && chmod 000 "$run/` + name + `"`
 		closed := func(t *testing.T, root string) string {
 			t.Helper()
-			paths, err := filepath.Glob(filepath.Join(filepath.Dir(root), "state", "tally", "runs", "*", name))
+			paths, err := glob.Under(filepath.Join(filepath.Dir(root), "state", "tally", "runs"), "*/"+name)
 			if err != nil || len(paths) != 1 {
 				t.Fatalf("planted %s: %v %v", name, paths, err)
 			}

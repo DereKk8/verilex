@@ -186,10 +186,16 @@ func TestStaleReasonStaysOneLine(t *testing.T) {
 			if err := os.Remove(filepath.Join(root, "bin", "tally")); err != nil {
 				t.Fatal(err)
 			}
-			reason := "store-open: input bin/tally: " + filepath.Join(filepath.Dir(built), "tally green: 3 green green: 3 green", "bin", "tally") + " is missing\n"
-			equal(t, verilex(t, root, nil, "stale"), output{code: 1, stdout: "unproven  item-added: " + reason +
-				"unproven  item-listed: " + reason + "unproven  store-opened: " + reason})
-			equal(t, verilex(t, root, nil, "plan", chain), output{stdout: "plan: skip 0, run 3; " + reason})
+			// A long TMPDIR makes the reason longer than the 300 runes a cause line holds; cut it the
+			// same way, so the exact rows still hold there.
+			reason := []rune("store-open: input bin/tally: " + filepath.Join(filepath.Dir(built), "tally green: 3 green green: 3 green", "bin", "tally") + " is missing")
+			if len(reason) > 300 {
+				reason = append(reason[:299], '…')
+			}
+			reason = append(reason, '\n')
+			equal(t, verilex(t, root, nil, "stale"), output{code: 1, stdout: "unproven  item-added: " + string(reason) +
+				"unproven  item-listed: " + string(reason) + "unproven  store-opened: " + string(reason)})
+			equal(t, verilex(t, root, nil, "plan", chain), output{stdout: "plan: skip 0, run 3; " + string(reason)})
 		})
 	}
 }

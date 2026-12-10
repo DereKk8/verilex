@@ -78,6 +78,12 @@ exit 3
 		equal(t, done.code, 0)
 		record := lastRun(t, root)
 		equal(t, read(t, filepath.Join(record.Frame[1].Evidence, "exit")), "0\n")
+		// The doctor's folder is still read-only, so the record was written into one (#235 S3).
+		info, err := os.Stat(record.Frame[1].Evidence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		equal(t, info.Mode().Perm(), os.FileMode(0o500))
 	})
 }
 
@@ -138,7 +144,13 @@ func TestContinuedRunWithReplacedRunsFolderTearsDown(t *testing.T) {
 			plantingWord(t, root, `folder=`+folder+`
 mv "$folder" "$folder.gone"
 ln -s "$folder.gone" "$folder"`)
-			done := verilex(t, root, nil, "run", "--json", "--continue", kept.Run, "store-open | store-glanced")
+			// The moved runs folder sends cleanup's evidence to TMPDIR, so the test gives it its own
+			// (#235 V2), resolved so the reason below can name it.
+			tmp, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := verilex(t, root, map[string]string{"TMPDIR": tmp}, "run", "--json", "--continue", kept.Run, "store-open | store-glanced")
 			equal(t, done.code, 2)
 			equal(t, stores(t, root), []string{})
 			var record runner.Record
@@ -147,7 +159,7 @@ ln -s "$folder.gone" "$folder"`)
 			}
 			equal(t, record.Cleanup, "done")
 			equal(t, *record.Verdict, "inconclusive")
-			contains(t, *record.Reason, "run directory was replaced or removed; ")
+			contains(t, *record.Reason, "run directory was replaced or removed; cleanup evidence in "+filepath.Join(tmp, "verilex-cleanup-"))
 		})
 	}
 }
@@ -172,4 +184,67 @@ func TestRetriedCleanupCountsAFrameStepsOwnMarker(t *testing.T) {
 			equal(t, stores(t, root), []string{})
 		})
 	}
+}
+
+// A run already inconclusive for another cause still says so when a green word's evidence is
+// gone after cleanup. Issue #235 (S4).
+func TestLostGreenEvidenceIsNamedOnAnInconclusiveRun(t *testing.T) {
+	root := product(t)
+	addWord(t, root, "store-glanced", `command rm -rf "$(dirname "$VERILEX_EVIDENCE")/01-store-open"
+echo '{"verdict": "pass", "observation": "fine"}'
+exit 3
+`)
+	done := verilex(t, root, nil, "run", "store-open | store-glanced")
+	equal(t, done.code, 2)
+	contains(t, done.stdout, "evidence did not survive cleanup")
+	record := lastRun(t, root)
+	equal(t, *record.Reason, "evidence did not survive cleanup")
+	equal(t, *record.EvidenceKept, false)
+	equal(t, stores(t, root), []string{})
+}
+
+// A late link at frame-cleanup/stdout when no private folder can be made still tears the
+// instance down, with no evidence, and names why. Issue #235 (V1).
+func TestCleanupRecordLinkPlantedWithNoPrivateFolder(t *testing.T) {
+	root := product(t)
+	unlock(t, root)
+	outside := t.TempDir()
+	record := keptRecord(t, verilex(t, root, nil, "run", "--json", "--keep", "store-open"))
+	if err := os.Chmod(filepath.Dir(record.Dir), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	done := verilex(t, root, map[string]string{"VERILEX_FAULT_CLEANUP_LINK": filepath.Join(outside, "stdout"), "TMPDIR": filepath.Join(t.TempDir(), "missing")}, "cleanup", record.Run)
+	equal(t, done.code, 2)
+	contains(t, done.stdout, "cleanup: done; "+record.Run+" is now inconclusive: frame-cleanup was replaced or blocked; could not create cleanup evidence folder")
+	cleanedUp(t, root, outside, done)
+}
+
+// Cleanup's own folder made read-only after cleanup checked it sends the teardown's evidence to a
+// new private folder, so the instance is still torn down. Issue #233 (S1).
+func TestCleanupFolderMadeReadOnlyAfterTheCheck(t *testing.T) {
+	root := product(t)
+	unlock(t, root)
+	record := keptRecord(t, verilex(t, root, nil, "run", "--json", "--keep", "store-open"))
+	done := verilex(t, root, map[string]string{"VERILEX_FAULT_CLEANUP_CHMOD": "1"}, "cleanup", record.Run)
+	equal(t, done.code, 2)
+	contains(t, done.stdout, "cleanup: done; "+record.Run+" is now inconclusive: frame-cleanup was replaced or blocked; cleanup evidence in "+record.Dir+".cleanup-")
+	equal(t, stores(t, root), []string{})
+}
+
+// The runs folder moved aside after cleanup checked the run directory, and before it reads the
+// kept runs' records, still lets a continuing run tear its instance down. Issue #233 (S2).
+func TestRunsFolderMovedAsCleanupStarts(t *testing.T) {
+	root := product(t)
+	admitted(t, root, "store-open")
+	kept := keptRecord(t, verilex(t, root, nil, "run", "--json", "--keep", "store-open"))
+	done := verilex(t, root, map[string]string{"VERILEX_FAULT_MOVE_RUNS": "1", "TMPDIR": t.TempDir()}, "run", "--json", "--continue", kept.Run, "store-open")
+	equal(t, done.code, 2)
+	equal(t, stores(t, root), []string{})
+	var record runner.Record
+	if err := json.Unmarshal([]byte(done.stdout), &record); err != nil {
+		t.Fatal(err, done.stdout, done.stderr)
+	}
+	equal(t, record.Cleanup, "done")
+	equal(t, *record.Verdict, "inconclusive")
+	contains(t, *record.Reason, "run directory was replaced or removed; ")
 }

@@ -650,6 +650,10 @@ func cleanupAndRecord(project dictionary.Project, record *Record, runDir *dirFD)
 // plant in that window.
 var cleanupFault func(evidence string)
 
+// startCleanupFault, when set, runs as cleanup starts to read the kept runs' records, after it
+// checked the run directory. Only the test build sets it (faults.go).
+var startCleanupFault func(runDir string)
+
 func cleanupIn(project dictionary.Project, record *Record, runDir *dirFD, stepIDs map[string]dirID, env Env) error {
 	defer func() { _ = runDir.removeAll("pycache") }()
 	evName := "frame-cleanup"
@@ -665,6 +669,12 @@ func cleanupIn(project dictionary.Project, record *Record, runDir *dirFD, stepID
 		runDir.restoreOwnerAccess()
 	}
 	earlier, err := startCleanupIn(record, runDir, replaced)
+	if err != nil && !replaced && runDir.verify() != nil {
+		// A process replaced or moved the run directory or a folder above it, such as runs, after
+		// the check: the run is inconclusive anyway, so the teardown runs as for any replacement.
+		replaced = true
+		earlier, err = startCleanupIn(record, runDir, replaced)
+	}
 	if err != nil {
 		return err
 	}
@@ -751,7 +761,9 @@ func cleanupIn(project dictionary.Project, record *Record, runDir *dirFD, stepID
 		// A process planted a link or other entry at a record in frame-cleanup after the check,
 		// so the teardown did not start: it runs again with its evidence in a new private folder.
 		evDir.close()
-		blocked = evName
+		// With no private folder, fallback leaves evDir as it is: the step then runs with no
+		// evidence, never on the closed handle.
+		evDir, blocked = nil, evName
 		fallback()
 		code, err = executeOrRefuse([]string{project.Frame("cleanup")}, evDir, environment(project, record, evidence, pycache, env), frameTimeout, "", false)
 	}
@@ -800,23 +812,26 @@ func cleanupIn(project dictionary.Project, record *Record, runDir *dirFD, stepID
 		record.Cleanup = "done"
 	}
 	kept := !replaced
+	// lostGreen is set when a green word's evidence is gone: no other cause of the run explains it.
+	lostGreen := false
 	if kept {
 		for _, word := range live(record.Words) {
 			name := filepath.Base(word.Evidence)
 			sub, openErr := runDir.openSubdir(name)
-			if openErr != nil {
-				kept = false
-				continue
-			}
-			if stepIDs != nil {
+			survived := openErr == nil
+			if survived {
 				if expected, ok := stepIDs[name]; ok && sub.id != expected {
-					kept = false
+					survived = false
 				}
+				if survived && (sub.verify() != nil || !sub.hasRegularFile("stdout")) {
+					survived = false
+				}
+				sub.close()
 			}
-			if kept && (sub.verify() != nil || !sub.hasRegularFile("stdout")) {
+			if !survived {
 				kept = false
+				lostGreen = lostGreen || word.Verdict == verdict.Green
 			}
-			sub.close()
 		}
 	}
 	record.EvidenceKept = &kept
@@ -826,8 +841,9 @@ func cleanupIn(project dictionary.Project, record *Record, runDir *dirFD, stepID
 	}
 	if !kept {
 		// A run already inconclusive keeps its own cause, such as the word that replaced its
-		// evidence with a link, which is why that evidence did not survive.
-		if record.Verdict == nil || *record.Verdict != verdict.Inconclusive {
+		// evidence with a link, which is why that evidence did not survive, unless a green word's
+		// evidence is gone, which no such cause explains.
+		if record.Verdict == nil || *record.Verdict != verdict.Inconclusive || lostGreen {
 			record.Reason = ptr("evidence did not survive cleanup")
 		}
 		record.Verdict = ptr(verdict.Inconclusive)
@@ -1099,6 +1115,9 @@ func rescanFramesIn(record *Record, runDir *dirFD, stepIDs map[string]dirID, pat
 // or the same cause in evidence that changed, such as a secret an older verilex's cleanup redacted.
 // A kept record it cannot read fails the cleanup before teardown, so no attempt runs without it.
 func startCleanupIn(record *Record, runDir *dirFD, replaced bool) (bool, error) {
+	if startCleanupFault != nil {
+		startCleanupFault(runDir.path)
+	}
 	if present(runDir, "frame-cleanup") {
 		return true, nil
 	}

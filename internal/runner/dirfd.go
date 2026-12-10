@@ -568,6 +568,14 @@ func (d *dirFD) readFileNoFollow(name string) ([]byte, error) {
 // swapFile atomically replaces name inside d with a regular file holding data and mode. Renameat
 // replaces a symlink entry itself without ever writing through it.
 func (d *dirFD) swapFile(name string, data []byte, mode fs.FileMode) error {
+	return d.swapFileFrom(name, mode, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// swapFileFrom is swapFile with the new file's content written by write.
+func (d *dirFD) swapFileFrom(name string, mode fs.FileMode, write func(io.Writer) error) error {
 	full := filepath.Join(d.path, name)
 	if !validName(name) {
 		return &fs.PathError{Op: "rename", Path: full, Err: errLink}
@@ -591,7 +599,7 @@ func (d *dirFD) swapFile(name string, data []byte, mode fs.FileMode) error {
 			return &fs.PathError{Op: "open", Path: filepath.Join(d.path, tmpName), Err: err}
 		}
 		f := os.NewFile(uintptr(fd), filepath.Join(d.path, tmpName))
-		_, err = f.Write(data)
+		err = write(f)
 		if err == nil {
 			err = f.Chmod(mode.Perm())
 		}

@@ -20,9 +20,21 @@ func init() {
 	}
 	// It also plants a link to VERILEX_FAULT_CLEANUP_LINK at frame-cleanup/stdout after cleanup
 	// checked and opened that folder, as a concurrent process can.
+	// With VERILEX_FAULT_CLEANUP_CHMOD set, it makes that folder read-only instead.
 	cleanupFault = func(evidence string) {
 		if target := os.Getenv("VERILEX_FAULT_CLEANUP_LINK"); target != "" {
 			_ = os.Symlink(target, filepath.Join(evidence, "stdout"))
+		}
+		if os.Getenv("VERILEX_FAULT_CLEANUP_CHMOD") != "" {
+			_ = os.Chmod(evidence, 0o500)
+		}
+	}
+	// With VERILEX_FAULT_MOVE_RUNS set, it moves the runs folder aside after cleanup checked the
+	// run directory and before it reads the kept runs' records, as a concurrent process can.
+	startCleanupFault = func(runDir string) {
+		if os.Getenv("VERILEX_FAULT_MOVE_RUNS") != "" {
+			runs := filepath.Dir(runDir)
+			_ = os.Rename(runs, runs+".gone")
 		}
 	}
 }

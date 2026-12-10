@@ -28,17 +28,22 @@ copy of the checkout, and each must fail it.
 
 Its `secrets` step scans each commit a branch adds over `origin/main` with a pinned
 [gitleaks](https://github.com/gitleaks/gitleaks), and fails on a secret literal: gitleaks' default rules, plus
-the rules in `.gitleaks.toml` for a quoted literal under a secret-named key, alone, as any item of a list on the
-key's line, or as a `- item` of a block list added with its key, with no unchanged line between them, such as
-`secret_patterns`; a quote may be escaped, as in YAML inside a Go string. The step does not catch a block list
-built from joined line strings (Go `strings.Join`, Python `'\n'.join`), a concatenated string line that starts
-with `+`, or a part of a Go raw string; [#222](https://github.com/DereKk8/verilex/issues/222) tracks widening
-the rules. A merge of more than two parents is
-refused, and a git error or a killed git fails the step. A test that needs a made-up secret builds it at run time from parts, with `fakeSecret` in
-`tests/`, so no commit holds it whole. The step ignores `gitleaks:allow` comments and refuses a
-`.gitleaksignore`: an exception goes in `.gitleaks.toml`, with the reason its match is no secret.
+the rules in `.gitleaks.toml` for a quoted literal under a secret-named key such as `secret_patterns`: alone,
+in a flow list on the key's line, or in a block list added with its key. A block list may be written as YAML,
+or as YAML in Go or Python strings: concatenated, `+`-led, joined (`strings.Join`, `'\n'.join`) or raw-string
+lines, and a quote may be escaped. A rule reads only the list under its key, so a list under another key in
+the same change is not read. A lowercase identifier with a separator, a path, or an upper-case environment
+variable name is never a secret; a random lowercase value is. In a list, every quoted run of 10 or more name
+characters counts whatever its entropy, so a made-up secret joined in a list needs parts shorter than 10.
+The step does not read a flow list that goes on past its key's line (a Go slice over several lines), an
+unquoted list item, an item after a blank line, or an item added to a list whose key the commit does not add.
+The step refuses a merge of more than two parents, a `.gitleaksignore`, and a shallow clone that cuts the
+branch. It fails with "no commit was scanned" when gitleaks cannot be installed, when git errors or is
+killed, or when gitleaks itself fails, so a failure to scan is never reported as a found secret. A test that needs a made-up secret builds it at run time
+from parts, with `fakeSecret` in `tests/`, so no commit holds it whole. The step ignores `gitleaks:allow`
+comments: an exception goes in `.gitleaks.toml`, with the reason its match is no secret.
 Its `secrets-check` step (`scripts/secrets-check`) runs the scan on scratch repositories: each made-up secret
-must fail it, and each joined one must pass.
+must fail it, and each joined one and each clean list must pass.
 
 ## How verilex is tested
 

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DereKk8/verilex/internal/glob"
 	"github.com/DereKk8/verilex/internal/runner"
 )
 
@@ -33,7 +34,7 @@ func (p recordedPass) evidence() string {
 // passes reads every pass file of the ledger in dir.
 func passes(t *testing.T, dir string) []recordedPass {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(dir, "passes", "*", "*.json"))
+	paths, err := glob.Under(filepath.Join(dir, "passes"), "*/*.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +316,7 @@ func TestPruneKeepsTemporaryEntriesVerilexDidNotName(t *testing.T) {
 	env := map[string]string{"VERILEX_LEDGER": shared}
 	green(t, root, env, chain)
 	ledger := filepath.Join(shared, "tally")
-	slots, err := filepath.Glob(filepath.Join(ledger, "passes", "*"))
+	slots, err := glob.Under(filepath.Join(ledger, "passes"), "*")
 	if err != nil || len(slots) == 0 {
 		t.Fatalf("no slot: %v", err)
 	}

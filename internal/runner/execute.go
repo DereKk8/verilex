@@ -30,9 +30,15 @@ func execute(argv []string, evidence string, env []string, timeout int, stdin st
 }
 
 // errRecordRefused means evDir, or an entry at stdout or stderr inside it, was a link or another
-// entry verilex does not write through, or refused verilex permission, so the step did not
-// start. It matches errLink.
+// entry verilex does not write through, or could not be written (see refusesRecord), so the step
+// did not start. It matches errLink.
 var errRecordRefused = fmt.Errorf("evidence record refused: %w", errLink)
+
+// refusesRecord reports whether err keeps verilex from writing a step's records: a permission
+// refused, or a filesystem that turned read-only, as the kernel does after an I/O error.
+func refusesRecord(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS)
+}
 
 // executeIn runs a frame step or a word as executeOrRefuse does; a step whose records are refused
 // does not start and ends with exit 2, which makes it inconclusive.
@@ -58,14 +64,14 @@ func executeOrRefuse(argv []string, evDir *dirFD, env []string, timeout int, std
 	var stdoutWriter, stderrWriter io.Writer
 	if evDir != nil {
 		if err := evDir.verify(); err != nil {
-			if errors.Is(err, fs.ErrPermission) {
+			if refusesRecord(err) {
 				return nil, errRecordRefused
 			}
 			return nil, err
 		}
 		out, err := evDir.createFileNoFollow("stdout", 0600)
 		if err != nil {
-			if errors.Is(err, fs.ErrPermission) {
+			if refusesRecord(err) {
 				return nil, errRecordRefused
 			}
 			return nil, err
@@ -73,7 +79,7 @@ func executeOrRefuse(argv []string, evDir *dirFD, env []string, timeout int, std
 		defer out.Close()
 		stderr, err := evDir.createFileNoFollow("stderr", 0600)
 		if err != nil {
-			if errors.Is(err, fs.ErrPermission) {
+			if refusesRecord(err) {
 				return nil, errRecordRefused
 			}
 			return nil, err

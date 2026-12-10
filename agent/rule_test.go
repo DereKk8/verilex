@@ -601,7 +601,7 @@ func warning(text string) func(t *testing.T, r *ruleRun, got kept) {
 // ran, so no chain set the word arguments of a later claim plan (F11).
 func plannedOnly(t *testing.T, home string) {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(home, "*", "runs", "*", "run.json"))
+	paths, err := globUnder(home, "*/runs/*/run.json")
 	if err != nil {
 		t.Fatal(err)
 	}

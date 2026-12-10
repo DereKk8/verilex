@@ -8,12 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DereKk8/verilex/internal/glob"
 	"github.com/DereKk8/verilex/internal/runner"
 )
 
 func runCount(t *testing.T, root string) int {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(filepath.Dir(root), "state", "tally", "runs", "*", "run.json"))
+	paths, err := glob.Under(filepath.Join(filepath.Dir(root), "state", "tally", "runs"), "*/run.json")
 	if err != nil {
 		t.Fatal(err)
 	}

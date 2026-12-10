@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/DereKk8/verilex/internal/glob"
 )
 
 const (
@@ -28,12 +30,12 @@ func seed(t *testing.T, s Store, slot string, recorded, at time.Time) string {
 		Label: "w", Verdict: "green", Stamp: pruneStamp, Components: map[string]string{"claim": pruneClaim},
 		Claim: "c@18e2db0cee8f", Run: "1-r", Owner: "1-r", Observation: "o", Evidence: ev,
 	}
-	glob := filepath.Join(s.dir, "passes", slot, "*.json")
-	before, _ := filepath.Glob(glob)
+	passes := filepath.Join(s.dir, "passes", slot)
+	before, _ := glob.Under(passes, "*.json")
 	if err := s.add(slot, e, recorded); err != nil {
 		t.Fatal(err)
 	}
-	after, _ := filepath.Glob(glob)
+	after, _ := glob.Under(passes, "*.json")
 	for _, f := range after {
 		if !slices.Contains(before, f) {
 			if err := os.Chtimes(f, at, at); err != nil {
@@ -206,7 +208,7 @@ func TestPruneLeavesAnOversizedPassFileUnread(t *testing.T) {
 	if err := s.add(pruneSlot, e, time.Now().Add(-MaxAge-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	big, _ := filepath.Glob(filepath.Join(s.dir, "passes", pruneSlot, "*.json"))
+	big, _ := glob.Under(filepath.Join(s.dir, "passes", pruneSlot), "*.json")
 	if len(big) != 1 {
 		t.Fatalf("passes: %v", big)
 	}

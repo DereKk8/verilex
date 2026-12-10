@@ -352,7 +352,13 @@ func scanEntry(dir *dirFD, name string, est unix.Stat_t, patterns secrets, redac
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
 		return true, found.large, unread(err)
 	}
-	return true, found.large, dir.swapFileFrom(name, mode, func(w io.Writer) error { return writeRedacted(w, f, found.spans) })
+	err = dir.swapFileFrom(name, mode, func(w io.Writer) error { return writeRedacted(w, f, found) })
+	if errors.Is(err, errChanged) {
+		// A live writer changed the file after the scan read it, so what it holds now was never
+		// scanned: only the marker stays.
+		err = dir.swapFile(name, []byte(redacted), mode)
+	}
+	return true, found.large, err
 }
 
 // openRegularForScan opens a regular file inside dir without following a link. A file the word

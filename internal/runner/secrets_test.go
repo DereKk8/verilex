@@ -2,6 +2,8 @@ package runner
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -182,5 +184,93 @@ func TestScanMemoryDoesNotGrowWithTheEvidence(t *testing.T) {
 	}
 	if clean, _ := os.ReadFile(path); string(clean) != "[redacted]" {
 		t.Fatalf("big.log holds %d bytes, want only the marker", len(clean))
+	}
+}
+
+// changing is a text that a live writer replaces after its first read.
+type changing struct {
+	texts [][]byte
+	seeks int
+	*bytes.Reader
+}
+
+func (c *changing) Seek(offset int64, whence int) (int64, error) {
+	if c.seeks < len(c.texts) {
+		c.Reader = bytes.NewReader(c.texts[c.seeks])
+	}
+	c.seeks++
+	return c.Reader.Seek(offset, whence)
+}
+
+// A text whose bytes change between two reads of one scan, as the JSON escape pass and the project
+// pass read it again, is errChanged, never a scan of bytes that are no longer there. Bytes a live
+// writer appends after the first read are not part of the text.
+func TestScanOfATextThatChangesBetweenReadsIsChanged(t *testing.T) {
+	never, err := dictionary.CompilePattern(`NEVER-\d`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name    string
+		project dictionary.Project
+		first   string
+	}{
+		{"escapes", dictionary.Project{}, `line \n one` + "\n"},
+		{"project patterns", dictionary.Project{SecretPatterns: []*regexp2.Regexp{never}}, "line one\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, err := patterns(c.project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, later := range []string{"line two\n", strings.ToUpper(c.first), c.first[:3]} {
+				text := &changing{texts: [][]byte{[]byte(c.first), []byte(later)}}
+				f, err := s.find(text, int64(len(c.first)))
+				if !errors.Is(err, errChanged) {
+					t.Fatalf("text %q then %q: got %+v %v, want errChanged", c.first, later, f, err)
+				}
+			}
+			// Bytes appended after the first read are not part of the text the scan read.
+			later := c.first + "NEVER-1 ghp_" + strings.Repeat("A", 36) + "\n"
+			f, err := s.find(&changing{texts: [][]byte{[]byte(c.first), []byte(later)}}, int64(len(c.first)))
+			if err != nil || f.found() || f.size != int64(len(c.first)) {
+				t.Fatalf("text %q then %q: got %+v %v, want the first text, clean", c.first, later, f, err)
+			}
+		})
+	}
+}
+
+// counting counts the reads and writes through it.
+type counting struct {
+	reader io.Reader
+	writer io.Writer
+	calls  int
+}
+
+func (c *counting) Read(p []byte) (int, error)  { c.calls++; return c.reader.Read(p) }
+func (c *counting) Write(p []byte) (int, error) { c.calls++; return c.writer.Write(p) }
+
+// The redacted copy reads and writes a text in blocks, however many secrets it holds, so a debug
+// log with a token on every line costs no system call per token (issue #177, ZT D1).
+func TestRedactedCopyReadsAndWritesInBlocks(t *testing.T) {
+	s, err := patterns(dictionary.Project{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := "GET /api Authorization: token ghp_" + strings.Repeat("A", 36) + "\n"
+	data := []byte(strings.Repeat(line, (1<<20)/len(line)))
+	f, err := s.find(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &bytes.Buffer{}
+	reads, writes := &counting{reader: bytes.NewReader(data)}, &counting{writer: out}
+	if err := writeRedacted(writes, reads, f); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Repeat("GET /api Authorization: token [redacted]\n", len(data)/len(line))
+	blocks := len(data)/copyBlock + 2
+	if out.String() != want || reads.calls > blocks || writes.calls > blocks {
+		t.Fatalf("%d spans took %d reads and %d writes, want at most %d each; copy ok: %v", len(f.spans), reads.calls, writes.calls, blocks, out.String() == want)
 	}
 }

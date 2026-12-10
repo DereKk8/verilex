@@ -241,3 +241,60 @@ func TestUnreadableIsAnyErrorReadingTheEntry(t *testing.T) {
 		}
 	}
 }
+
+// A live writer that changes a log after the scan read it, as a server a launch left running does,
+// never gets a byte the scan did not read into the redacted file, and the scan goes on to the next
+// entry: an appended line is left out, and a file that holds other bytes becomes the marker
+// (issue #177, ZT S3, S4).
+func TestRedactionKeepsOnlyTheBytesTheScanRead(t *testing.T) {
+	token := func(c string) string { return "ghp_" + strings.Repeat(c, 36) }
+	scanned := "start " + token("A") + "\n" + strings.Repeat("clean line\n", 10)
+	p, err := patterns(dictionary.Project{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, want string
+		change     func(f *os.File) error
+	}{
+		{"append", "start [redacted]\n" + strings.Repeat("clean line\n", 10), func(f *os.File) error {
+			_, err := f.WriteString("late " + token("B") + "\n")
+			return err
+		}},
+		{"truncate", "[redacted]", func(f *os.File) error { return f.Truncate(3) }},
+		{"truncate and regrow", "[redacted]", func(f *os.File) error {
+			if err := f.Truncate(0); err != nil {
+				return err
+			}
+			_, err := f.WriteString(strings.Repeat("x", 60) + token("B") + "\n" + strings.Repeat("y", len(scanned)))
+			return err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, data := range map[string]string{"a.log": scanned, "z.log": "config " + token("C") + "\n"} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writer, err := os.OpenFile(filepath.Join(dir, "a.log"), os.O_WRONLY|os.O_APPEND, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Close()
+			calls := 0
+			found, err := scanPath(t, dir, p, func(Scan) error {
+				calls++
+				return c.change(writer)
+			})
+			if err != nil || found.Leak != "a.log" || calls != 1 {
+				t.Fatalf("got %+v %v after %d holds", found, err, calls)
+			}
+			for name, want := range map[string]string{"a.log": c.want, "z.log": "config [redacted]\n"} {
+				if data, _ := os.ReadFile(filepath.Join(dir, name)); string(data) != want {
+					t.Fatalf("%s holds %q, want %q", name, data, want)
+				}
+			}
+		})
+	}
+}

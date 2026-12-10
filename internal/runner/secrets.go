@@ -1,10 +1,13 @@
 package runner
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"slices"
 	"strconv"
@@ -122,6 +125,25 @@ type finding struct {
 	whole bool
 	// large is a text over projectCap, which the project patterns did not scan.
 	large bool
+	// size and sum are the length and SHA-256 of the bytes the scan read: every pattern read the
+	// same ones, and a rewrite copies no other byte.
+	size int64
+	sum  [sha256.Size]byte
+}
+
+// errChanged is a text whose bytes changed between two reads of one scan, so what it holds now
+// was never scanned.
+var errChanged = errors.New("changed while verilex scanned it")
+
+// reread reads the bytes of r that the scan read first, hashed into the returned hash.
+func (f finding) reread(r io.Reader) (io.Reader, hash.Hash) {
+	h := sha256.New()
+	return io.TeeReader(io.LimitReader(r, f.size), h), h
+}
+
+// same reports whether n bytes hashed into h are the ones the scan read first.
+func (f finding) same(h hash.Hash, n int64) bool {
+	return n == f.size && [sha256.Size]byte(h.Sum(nil)) == f.sum
 }
 
 func (f finding) found() bool { return f.whole || len(f.spans) > 0 }
@@ -131,7 +153,9 @@ func (f finding) found() bool { return f.whole || len(f.spans) > 0 }
 // its JSON escapes decoded, as decoding would show it, so a token written as ghp\u005f... is found
 // in any file and in a report verilex cannot decode whole, and a match spans the escapes it covers.
 // size is the text's length as its file reports it, only to size the buffers: a procfs file
-// reports 0 and cannot seek to its end, so the scan never asks the text itself.
+// reports 0 and cannot seek to its end, so the scan never asks the text itself. The text is the
+// bytes the first read finds: a later read sees only that many, and errChanged when they differ,
+// as when a live writer truncates the file.
 func (s secrets) find(r io.ReadSeeker, size int64) (finding, error) {
 	f := finding{}
 	length := int64(64 << 10)
@@ -146,10 +170,19 @@ func (s secrets) find(r io.ReadSeeker, size int64) (finding, error) {
 		if _, err := r.Seek(0, io.SeekStart); err != nil {
 			return f, err
 		}
-		d := &decoder{r: r, unescape: unescape, chunk: chunk}
+		h := sha256.New()
+		d := &decoder{r: io.TeeReader(r, h), unescape: unescape, chunk: chunk}
+		if unescape {
+			d.r, h = f.reread(r)
+		}
 		spans, err := findBuiltins(d, s.builtin, s.window, int(min(length, int64(s.window)+2*guard)))
 		if err != nil {
 			return f, err
+		}
+		if !unescape {
+			f.size, f.sum = d.at, [sha256.Size]byte(h.Sum(nil))
+		} else if !f.same(h, d.at) {
+			return f, errChanged
 		}
 		f.spans = append(f.spans, spans...)
 		length, escaped = d.at, d.escaped
@@ -157,20 +190,20 @@ func (s secrets) find(r io.ReadSeeker, size int64) (finding, error) {
 	if len(s.project) == 0 {
 		return f, nil
 	}
-	if s.tooLarge(length) {
+	if s.tooLarge(f.size) {
 		f.large = true
 		return f, nil
 	}
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
 		return f, err
 	}
-	data, err := io.ReadAll(io.LimitReader(r, projectCap+1))
+	reader, h := f.reread(r)
+	data, err := io.ReadAll(reader)
 	if err != nil {
 		return f, err
 	}
-	if s.tooLarge(int64(len(data))) {
-		f.large = true
-		return f, nil
+	if !f.same(h, int64(len(data))) {
+		return f, errChanged
 	}
 	spans, whole, err := findWhole(data, s.project)
 	f.spans, f.whole = append(f.spans, spans...), whole
@@ -446,34 +479,55 @@ func redact(data []byte, s secrets) ([]byte, error) {
 		return []byte(redacted), nil
 	}
 	clean := &bytes.Buffer{}
-	err = writeRedacted(clean, bytes.NewReader(data), f.spans)
+	err = writeRedacted(clean, bytes.NewReader(data), f)
 	return clean.Bytes(), err
 }
 
-// writeRedacted copies r to w with each span replaced by the marker. Spans that overlap or touch
-// share one marker.
-func writeRedacted(w io.Writer, r io.Reader, spans []span) error {
-	slices.SortFunc(spans, func(a, b span) int { return cmp.Compare(a[0], b[0]) })
+// copyBlock is how many bytes writeRedacted reads and writes at once, so a text dense with
+// secrets costs no system call per secret.
+const copyBlock = 64 << 10
+
+// writeRedacted copies the bytes f scanned from r to w with each span replaced by the marker.
+// Spans that overlap or touch share one marker. Bytes past those the scan read are not copied,
+// and r holding other bytes is errChanged, so w gets no byte the scan did not read.
+func writeRedacted(w io.Writer, r io.Reader, f finding) error {
+	src, h := f.reread(r)
+	// The writer is hidden behind a plain io.Writer so the buffer never hands a copy to w whole.
+	out, in := bufio.NewWriterSize(struct{ io.Writer }{w}, copyBlock), bufio.NewReaderSize(src, copyBlock)
+	slices.SortFunc(f.spans, func(a, b span) int { return cmp.Compare(a[0], b[0]) })
 	at := int64(0)
-	for _, s := range spans {
+	for _, s := range f.spans {
 		if s[1] <= at {
 			continue
 		}
 		if s[0] >= at {
-			if _, err := io.CopyN(w, r, s[0]-at); err != nil {
-				return err
+			if _, err := io.CopyN(out, in, s[0]-at); err != nil {
+				return changed(err)
 			}
-			if _, err := io.WriteString(w, redacted); err != nil {
+			if _, err := out.WriteString(redacted); err != nil {
 				return err
 			}
 			at = s[0]
 		}
-		if _, err := io.CopyN(io.Discard, r, s[1]-at); err != nil {
-			return err
+		if _, err := io.CopyN(io.Discard, in, s[1]-at); err != nil {
+			return changed(err)
 		}
 		at = s[1]
 	}
-	_, err := io.Copy(w, r)
+	if _, err := io.CopyN(out, in, f.size-at); err != nil {
+		return changed(err)
+	}
+	if !f.same(h, f.size) {
+		return errChanged
+	}
+	return out.Flush()
+}
+
+// changed is err, or errChanged when the text ended before the bytes the scan read.
+func changed(err error) error {
+	if errors.Is(err, io.EOF) {
+		return errChanged
+	}
 	return err
 }
 

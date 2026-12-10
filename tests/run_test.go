@@ -889,6 +889,8 @@ echo '{"verdict": "fail", "observation": "real", "preconditions_held": true}'
 			record := lastRun(t, root)
 			equal(t, verdicts(record), []string{"green", "inconclusive"})
 			equal(t, record.Words[1].Reason, any("cannot scan evidence 02-store-glanced: permission denied"))
+			// The run names the word's own cause, not lost evidence (#149).
+			equal(t, *record.Reason, "store-glanced: cannot scan evidence 02-store-glanced: permission denied")
 			equal(t, record.Words[1].Observation, nil)
 			equal(t, read(t, filepath.Join(outside, "exit")), "sentinel\n")
 			equal(t, read(t, filepath.Join(outside, "stdout")), stdout)
@@ -959,7 +961,8 @@ echo '{"verdict": "fail", "observation": "real", "preconditions_held": true}'
 			equal(t, read(t, filepath.Join(outside, "pycache", "sentinel")), "keep\n")
 			listed := verilex(t, root, nil, "runs")
 			equal(t, listed.code, 2)
-			contains(t, listed.stderr, "permission denied")
+			// The refusal names the run whose directory is a link (#150).
+			contains(t, listed.stderr, record.Run+": run directory "+record.Dir+" is a link, and verilex does not follow it")
 			cleaned := verilex(t, root, nil, "cleanup", record.Run)
 			equal(t, cleaned.code, 2)
 			contains(t, cleaned.stderr, record.Run+": run directory "+record.Dir+" is a link, and verilex does not follow it")
@@ -1071,6 +1074,7 @@ echo '`+report+`'
 			record := lastRun(t, root)
 			equal(t, verdicts(record), []string{"green", "inconclusive"})
 			equal(t, record.Words[1].Reason, any("cannot scan evidence "+name+": permission denied"))
+			equal(t, *record.Reason, "store-glanced: cannot scan evidence "+name+": permission denied")
 			if name == "stdout" {
 				equal(t, record.Words[1].Observation, nil)
 			}

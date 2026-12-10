@@ -216,7 +216,7 @@ func hold(project dictionary.Project, id string, mode int) (record Record, runDi
 		// to get the instance torn down.
 		if st, lstatErr := runsDir.lstat(id); lstatErr == nil && uint32(st.Mode)&unix.S_IFMT == unix.S_IFLNK {
 			runsDir.close()
-			return record, nil, nil, fmt.Errorf("%s: run directory %s is a link, and verilex does not follow it; move the real directory back to tear its instance down", id, filepath.Join(runsDir.path, id))
+			return record, nil, nil, linkedRunDir(id, filepath.Join(runsDir.path, id))
 		}
 	}
 	runsDir.close()

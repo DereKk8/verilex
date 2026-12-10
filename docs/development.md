@@ -33,10 +33,10 @@ in a flow list on the key's line, or in a block list added with its key. A block
 or as YAML in Go or Python strings: concatenated, `+`-led, joined (`strings.Join`, `'\n'.join`) or raw-string
 lines, and a quote may be escaped. A rule reads only the list under its key, so a list under another key in
 the same change is not read. A lowercase identifier with a separator, a path, or an upper-case environment
-variable name is never a secret; a random lowercase value is. In a list, every quoted run of 10 or more name
-characters counts whatever its entropy, so a made-up secret joined in a list needs parts shorter than 10.
+variable name (capital words joined by `_`) is never a secret; a random lowercase value is. In a list,
+every quoted run of 10 to 150 name characters counts whatever its entropy, except in a comment line, so a made-up secret joined in a list needs parts shorter than 10.
 The step does not read a flow list that goes on past its key's line (a Go slice over several lines), an
-unquoted list item, an item after a blank line, or an item added to a list whose key the commit does not add.
+unquoted list item, or an item added to a list whose key the commit does not add.
 The step refuses a merge of more than two parents, a `.gitleaksignore`, and a shallow clone that cuts the
 branch. It fails with "no commit was scanned" when gitleaks cannot be installed, when git errors or is
 killed, or when gitleaks itself fails, so a failure to scan is never reported as a found secret. A test that needs a made-up secret builds it at run time

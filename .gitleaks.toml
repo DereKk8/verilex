@@ -7,7 +7,8 @@
 # YAML or JSON inside a Go string. A candidate is 10 to 150 characters of [\w.=+/-] with a quote, or an
 # escaped quote, directly on each side. Two shapes name a thing and are never a secret: a lowercase
 # identifier with a separator or a path (`output_tokens`, `/nonexistent/ghp_`), and an upper-case environment
-# variable name (`GITHUB_TOKEN`). A random lowercase word with no separator is a candidate.
+# variable name: words of capitals, each with optional trailing digits, joined by `_` (`GITHUB_TOKEN`,
+# `OAUTH2_CLIENT_ID`). A random lowercase word with no separator is a candidate, and so is `X7K9Q2_ZP4M8W3`.
 [extend]
 useDefault = true
 
@@ -21,7 +22,7 @@ keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
 
     # A lowercase identifier with a separator, a path, or an environment variable name names a thing.
     [[rules.allowlists]]
-    regexes = ['''^(?:[a-z]+(?:[_./-][a-z]+)+[_./-]?|/[a-z_./-]*|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)$''']
+    regexes = ['''^(?:[a-z]+(?:[_./-][a-z]+)+[_./-]?|/[a-z_./-]*|[A-Z]+[0-9]*(?:_[A-Z]+[0-9]*)+)$''']
 
 # The two list rules below capture a whole list under a secret-named key, and nothing past its end, so a
 # list under another key in the same change is never read. A list is red when any candidate in it is not
@@ -29,32 +30,35 @@ keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
 # so a made-up secret joined from parts in such a list needs parts shorter than 10 characters.
 # The allowlist reads the list as runs of [\w.=+/-] between other characters: a run after a quote must be
 # one of the shapes, or shorter than 10 or longer than 150, whenever a quote or an escaped quote follows it.
-# Not read: a flow list that goes on past its key's line, an unquoted item, an item after a blank line, and
-# an item added to a list whose key the commit does not add.
+# Not read: a flow list that goes on past its key's line, an unquoted item, and an item added to a list whose
+# key the commit does not add.
 
 # A flow list on the key's line: `secret_patterns: ['a', 'b']`, JSON `"secret_patterns":["a","b"]`, or a Go
-# slice `secretPatterns := []string{"a", "b"}`. The list ends at the first `]` or `}` outside a quoted item.
+# slice `secretPatterns := []string{"a", "b"}`. The list ends at the first `]` or `}` outside a quoted item;
+# an item may hold escaped quotes (`"key=\"[a-z]+\""`), also one level deeper in a Go string (`\\\"`).
 [[rules]]
 id = "secret-named-flow-list"
 description = "A candidate in a flow list under a secret-named key"
-regex = '''(?i)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}\\?['"]?[ \t]*(?::|=|=>|:=)[ \t]*(?:\[\][\w.*]*)?[\[{]((?:"[^"\n]*"|'[^'\n]*'|`[^`\n]*`|[^'"`\]}\n])+)'''
+regex = '''(?i)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}\\?['"]?[ \t]*(?::|=|=>|:=)[ \t]*(?:\[\][\w.*]*)?[\[{]((?:\\"(?:[^"\\\n]|\\\\\\"|\\\\\\\\|\\[^"\\\n])*\\"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`[^`\n]*`|\\[^"\n]|[^'"`\\\]}\n])+)'''
 keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
 
     # Every candidate is a lowercase identifier with a separator, a path or an environment variable name.
     [[rules.allowlists]]
-    regexes = ['''^[\w.=+/-]*(?:[^\w.=+/\-'"`\\][\w.=+/-]*|\\[\w.=+/-]*|['"`](?:[\w.=+/-]*$|[\w.=+/-]*[^\w.=+/\-'"`\\][\w.=+/-]*|[\w.=+/-]*\\(?:[\w.=+/-]+|[^\w.=+/\-'"`\\][\w.=+/-]*|\\[\w.=+/-]*|$)|(?:[\w.=+/-]{0,9}|[\w.=+/-]{151,}|[a-z]+(?:[_./-][a-z]+)+[_./-]?|/[a-z_./-]*|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)))*$''']
+    regexes = ['''^[\w.=+/-]*(?:[^\w.=+/\-'"`\\][\w.=+/-]*|\\[\w.=+/-]*|['"`](?:[\w.=+/-]*$|[\w.=+/-]*[^\w.=+/\-'"`\\][\w.=+/-]*|[\w.=+/-]*\\(?:[\w.=+/-]+|[^\w.=+/\-'"`\\][\w.=+/-]*|\\[\w.=+/-]*|$)|(?:[\w.=+/-]{0,9}|[\w.=+/-]{151,}|[a-z]+(?:[_./-][a-z]+)+[_./-]?|/[a-z_./-]*|[A-Z]+[0-9]*(?:_[A-Z]+[0-9]*)+)))*$''']
 
 # A block list: a key that ends its line (or its string, as `"secret_patterns:\n"` or `"secret_patterns:",`)
 # and the `- item` lines right below it. A line of the list may wrap its item in string syntax: quotes,
 # backticks, a leading `+` or `,`, a trailing `\n`, `+` or `,`, as Go and Python write YAML in concatenated,
-# joined or raw strings. A literal `\n` inside a string ends a line as a newline does. The list ends at the
-# first line that is neither an item, a comment, nor string syntax alone, such as the next key or a blank line.
+# joined or raw strings. A literal `\n` inside a string ends a line as a newline does. On one joined line,
+# `"secret_patterns:", "  - 'a'", ...`, the list is the `- item` strings right after the key. The list ends
+# at the first line that is neither an item, a comment, a blank line, nor string syntax alone, such as the
+# next key. A comment line is never read for candidates.
 [[rules]]
 id = "secret-named-block-list"
 description = "A candidate in a block list under a secret-named key"
-regex = '''(?i)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}(?:\\?['"]?[ \t]*:[ \t]*(?:#(?:[^\\\n]|\\[^n\n])*)?((?:(?:\n|\\n)(?:[ \t'"`+,()\[\]{}]*[-#](?:[^\\\n]|\\[^n\n])*|[ \t'"`+,()\[\]{}]+))+)|:(['"`](?:[ \t'"`+,()\[\]{}]*[-#](?:[^\\\n]|\\[^n\n])*|[ \t'"`+,()\[\]{}]*)(?:(?:\n|\\n)(?:[ \t'"`+,()\[\]{}]*[-#](?:[^\\\n]|\\[^n\n])*|[ \t'"`+,()\[\]{}]+))*))'''
+regex = '''(?i)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}(?:\\?['"]?[ \t]*:[ \t]*(?:#(?:[^\\\n]|\\[^n\n])*)?((?:(?:\n|\\n)(?:[ \t'"`+,()\[\]{}]*[-#](?:[^\\\n]|\\[^n\n])*|[ \t'"`+,()\[\]{}]*))+)|:(['"`](?:[ \t]*,[ \t]*(?:"[ \t]*-(?:[^"\\\n]|\\.)*"|'[ \t]*-(?:[^'\\\n]|\\.)*'))*(?:[ \t'"`+,()\[\]{}]*(?:(?:\n|\\n)(?:[ \t'"`+,()\[\]{}]*[-#](?:[^\\\n]|\\[^n\n])*|[ \t'"`+,()\[\]{}]+))+)?))'''
 keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
 
     # Every candidate is a lowercase identifier with a separator, a path or an environment variable name.
     [[rules.allowlists]]
-    regexes = ['''^[\w.=+/-]*(?:[^\w.=+/\-'"`\\][\w.=+/-]*|\\[\w.=+/-]*|['"`](?:[\w.=+/-]*$|[\w.=+/-]*[^\w.=+/\-'"`\\][\w.=+/-]*|[\w.=+/-]*\\(?:[\w.=+/-]+|[^\w.=+/\-'"`\\][\w.=+/-]*|\\[\w.=+/-]*|$)|(?:[\w.=+/-]{0,9}|[\w.=+/-]{151,}|[a-z]+(?:[_./-][a-z]+)+[_./-]?|/[a-z_./-]*|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)))*$''']
+    regexes = ['''^[\w.=+/-]*(?:(?:^|\n|\\n)[ \t'"`+,()\[\]{}]*#(?:[^\\\n]|\\[^n\n])*|[^\w.=+/\-'"`\\][\w.=+/-]*|\\[\w.=+/-]*|['"`](?:[\w.=+/-]*$|[\w.=+/-]*[^\w.=+/\-'"`\\][\w.=+/-]*|[\w.=+/-]*\\(?:[\w.=+/-]+|[^\w.=+/\-'"`\\][\w.=+/-]*|\\[\w.=+/-]*|$)|(?:[\w.=+/-]{0,9}|[\w.=+/-]{151,}|[a-z]+(?:[_./-][a-z]+)+[_./-]?|/[a-z_./-]*|[A-Z]+[0-9]*(?:_[A-Z]+[0-9]*)+)))*$''']

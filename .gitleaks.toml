@@ -23,7 +23,7 @@ keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
     [[rules.allowlists]]
     regexes = ['''^(?:[a-z]+(?:[_./-][a-z]+)+[_./-]?|/[a-z_./-]*|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)$''']
 
-# The two list rules below capture a whole list under a secret-named key, and nothing past its end, so a
+# The list rules below capture a whole list under a secret-named key, and nothing past its end, so a
 # list under another key in the same change is never read. A list is red when any candidate in it is not
 # one of the two shapes above. Entropy is not checked: gitleaks measures it over the whole list, not per item,
 # so a made-up secret joined from parts in such a list needs parts shorter than 10 characters.
@@ -38,7 +38,19 @@ keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
 [[rules]]
 id = "secret-named-flow-list"
 description = "A candidate in a flow list under a secret-named key"
-regex = '''(?i)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}\\?['"]?[ \t]*(?::|=|=>|:=)[ \t]*(?:\[\][\w.*]*)?[\[{]((?:\\"(?:[^"\\\n]|\\\\\\"|\\\\\\\\|\\[^"\\\n])*\\"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`[^`\n]*`|\\[^"\n]|[^'"`\\\]}\n])+)'''
+regex = '''(?i)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}\\?['"]?[ \t]*(?::|=|=>|:=)[ \t]*(?:(?:\[[\w.]*\])+[\w.*]*[ \t]*)?[\[{]((?:\\"(?:[^"\\\n]|\\\\\\"|\\\\\\\\|\\[^"\\\n])*\\"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`[^`\n]*`|\\[^"\n]|[^'"`\\\]}\n])+)'''
+keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
+
+    # Every candidate is a lowercase identifier with a separator, a path or an environment variable name.
+    [[rules.allowlists]]
+    regexes = ['''^[\w.=+/-]*(?:[^\w.=+/\-'"`\\][\w.=+/-]*|\\[\w.=+/-]*|['"`](?:[\w.=+/-]*$|[\w.=+/-]*[^\w.=+/\-'"`\\][\w.=+/-]*|[\w.=+/-]*\\(?:[\w.=+/-]+|[^\w.=+/\-'"`\\][\w.=+/-]*|\\[\w.=+/-]*|$)|(?:[\w.=+/-]{0,9}|[\w.=+/-]{151,}|[a-z]+(?:[_./-][a-z]+)+[_./-]?|/[a-z_./-]*|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)))*$''']
+
+# The same list read as YAML and TOML read a single-quoted item, where a backslash is literal
+# (`'C:\dir\'`): a list is red when either reading finds a candidate.
+[[rules]]
+id = "secret-named-flow-list-literal"
+description = "A candidate in a flow list under a secret-named key, with a backslash literal in single quotes"
+regex = '''(?i)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}\\?['"]?[ \t]*(?::|=|=>|:=)[ \t]*(?:(?:\[[\w.]*\])+[\w.*]*[ \t]*)?[\[{]((?:\\"(?:[^"\\\n]|\\\\\\"|\\\\\\\\|\\[^"\\\n])*\\"|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|`[^`\n]*`|\\[^"\n]|[^'"`\\\]}\n])+)'''
 keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
 
     # Every candidate is a lowercase identifier with a separator, a path or an environment variable name.

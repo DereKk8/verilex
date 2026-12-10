@@ -286,7 +286,8 @@ func openDirForScan(parent *dirFD, name string, origMode uint32) (*dirFD, uint32
 // verilex cannot follow holds nothing it could read, and a link to a directory is not followed:
 // its target lies outside the evidence and can be of any size. A link to a file that verilex
 // finds but cannot open or read is unread, as such a file in the evidence is. It calls redacting
-// before it changes the entry.
+// before it changes an entry that held a secret. A file that changed on every scan (errChanged)
+// holds no secret it found, so it becomes the marker without a call, and is unread.
 func scanEntry(dir *dirFD, name string, est unix.Stat_t, patterns secrets, redacting func() error) (held, large bool, err error) {
 	kind := uint32(est.Mode) & unix.S_IFMT
 	if kind == unix.S_IFLNK {
@@ -338,14 +339,23 @@ func scanEntry(dir *dirFD, name string, est unix.Stat_t, patterns secrets, redac
 		return false, false, unread(err)
 	}
 	defer f.Close()
+	mode := fs.FileMode(est.Mode & 0o777)
 	found, err := patterns.find(f, est.Size)
+	if errors.Is(err, errChanged) {
+		// A live writer kept changing the file while every scan of it read it, so no scan
+		// covered what it holds, which can be a secret only a later read would find: only the
+		// marker stays, and the entry is unread.
+		if swapErr := dir.swapFile(name, []byte(redacted), mode); swapErr != nil {
+			return false, found.large, swapErr
+		}
+		return false, found.large, unread(err)
+	}
 	if err != nil || !found.found() {
 		return false, found.large, unread(err)
 	}
 	if err = redacting(); err != nil {
 		return true, found.large, err
 	}
-	mode := fs.FileMode(est.Mode & 0o777)
 	if found.whole {
 		return true, found.large, dir.swapFile(name, []byte(redacted), mode)
 	}

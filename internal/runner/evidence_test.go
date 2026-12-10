@@ -3,12 +3,15 @@ package runner
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
 )
@@ -295,6 +298,97 @@ func TestRedactionKeepsOnlyTheBytesTheScanRead(t *testing.T) {
 					t.Fatalf("%s holds %q, want %q", name, data, want)
 				}
 			}
+		})
+	}
+}
+
+// liveWriterEnv names the file a child process of TestAFileALiveWriterKeepsRewritingKeepsNoSecret
+// keeps rewriting.
+const liveWriterEnv = "VERILEX_TEST_LIVE_WRITER"
+
+// A file a live writer keeps rewriting in place while the scan reads it, as a server keeps a status
+// line current, never keeps a secret: when any read, the JSON escape pass included, found one, the
+// file is the leak and holds only the marker; a file in which no read found one changed under
+// every scan, so no scan covered it whole, and it holds only the marker and is unread. The scan
+// goes on to z.log. The writer is a process of its own, as a server is, so it rewrites the file
+// while the scan runs whatever the scheduler of this process does (issue #177, ZT S1 of the
+// re-check at ccb7d70).
+func TestAFileALiveWriterKeepsRewritingKeepsNoSecret(t *testing.T) {
+	if path := os.Getenv(liveWriterEnv); path != "" {
+		writer, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The test kills the writer; a writer whose test died stops on its own.
+		parent, end := os.Getppid(), time.Now().Add(time.Minute)
+		for n := 1; os.Getppid() == parent && time.Now().Before(end); n++ {
+			if _, err := writer.WriteAt([]byte(fmt.Sprintf("%020d", n)), 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return
+	}
+	p, err := patterns(dictionary.Project{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, line string
+		want       Scan
+	}{
+		{"a secret the first read finds", "x ghp_" + strings.Repeat("A", 36) + "\n", Scan{Leak: "a.log"}},
+		{"a secret only the escape pass finds", `x ghp\u005f` + strings.Repeat("B", 36) + "\n", Scan{Leak: "a.log"}},
+		{"no secret", "", Scan{Leak: "z.log", Unread: "a.log", Failure: errChanged.Error()}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			a := filepath.Join(dir, "a.log")
+			zeros := strings.Repeat("0", 20)
+			// Clean lines with an escape, so the escape pass reads the file again after the first.
+			data := zeros + "\n" + c.line + strings.Repeat(`x clean \n line`+"\n", 20000)
+			for path, text := range map[string]string{a: data, filepath.Join(dir, "z.log"): "config ghp_" + strings.Repeat("C", 36) + "\n"} {
+				if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writer := exec.Command(os.Args[0], "-test.run=^TestAFileALiveWriterKeepsRewritingKeepsNoSecret$", "-test.count=1")
+			writer.Env = append(os.Environ(), liveWriterEnv+"="+a)
+			if err := writer.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = writer.Process.Kill(); _ = writer.Wait() }()
+			for {
+				head := make([]byte, len(zeros))
+				f, err := os.Open(a)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = io.ReadFull(f, head)
+				f.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(head) != zeros {
+					break
+				}
+			}
+			found, err := scanPath(t, dir, p, nil)
+			if data, _ := os.ReadFile(filepath.Join(dir, "z.log")); err != nil || found.Leak != c.want.Leak || string(data) != "config [redacted]\n" {
+				t.Fatalf("got %+v %v and z.log %q, want leak %s and z.log redacted", found, err, data, c.want.Leak)
+			}
+			got, _ := os.ReadFile(a)
+			if string(got) == "[redacted]" && found.Unread == c.want.Unread && found.Failure == c.want.Failure {
+				return
+			}
+			// Only when no read of the scan saw the writer's change, which a scheduler that starves
+			// the writer can cause, may the scan read the file whole: it must then keep no secret
+			// and name no unread entry.
+			clean := strings.Repeat("0", len(zeros)) + "\n" + strings.Replace(c.line, "ghp_"+strings.Repeat("A", 36), "[redacted]", 1)
+			clean = strings.Replace(clean, `ghp\u005f`+strings.Repeat("B", 36), "[redacted]", 1) + strings.Repeat(`x clean \n line`+"\n", 20000)
+			if found.Unread != "" || len(got) != len(clean) || string(got[len(zeros):]) != clean[len(zeros):] {
+				t.Fatalf("got %+v and a.log of %d bytes starting %.80q, want a.log to hold only the marker", found, len(got), got)
+			}
+			t.Logf("no read of the scan saw the writer's change, so it read a.log whole")
 		})
 	}
 }

@@ -187,54 +187,99 @@ func TestScanMemoryDoesNotGrowWithTheEvidence(t *testing.T) {
 	}
 }
 
-// changing is a text that a live writer replaces after its first read.
+// changing is a text that a live writer replaces between reads: the nth seek to its start serves
+// texts[n], or the last text once they run out, or, with cycle, texts[n % len(texts)], a writer
+// that never stops.
 type changing struct {
 	texts [][]byte
+	cycle bool
 	seeks int
 	*bytes.Reader
 }
 
 func (c *changing) Seek(offset int64, whence int) (int64, error) {
-	if c.seeks < len(c.texts) {
-		c.Reader = bytes.NewReader(c.texts[c.seeks])
+	i := min(c.seeks, len(c.texts)-1)
+	if c.cycle {
+		i = c.seeks % len(c.texts)
 	}
+	c.Reader = bytes.NewReader(c.texts[i])
 	c.seeks++
 	return c.Reader.Seek(offset, whence)
 }
 
-// A text whose bytes change between two reads of one scan, as the JSON escape pass and the project
-// pass read it again, is errChanged, never a scan of bytes that are no longer there. Bytes a live
-// writer appends after the first read are not part of the text.
-func TestScanOfATextThatChangesBetweenReadsIsChanged(t *testing.T) {
+// Any change a live writer makes between two reads of one scan, as the JSON escape pass and the
+// project pass read the text again: a text in which a read found a secret is whole, so the file
+// becomes the marker alone and no found secret stays; any other text is scanned again, and is the
+// text a scan read whole, or errChanged when it keeps changing. Bytes appended after the first read
+// are not part of the text (issue #177, ZT S1 of the re-check at ccb7d70).
+func TestScanOfATextThatChangesBetweenReadsNeverKeepsAFoundSecret(t *testing.T) {
 	never, err := dictionary.CompilePattern(`NEVER-\d`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	builtins, project := dictionary.Project{}, dictionary.Project{SecretPatterns: []*regexp2.Regexp{never}}
+	raw, escaped := "ghp_"+strings.Repeat("A", 36), `ghp\u005f`+strings.Repeat("B", 36)
+	pad := func(text string, n int) string { return text + strings.Repeat(".", n-len(text)) + "\n" }
+	rawLine := pad("x "+raw+` \n`, 80)
+	escapedLine, cleanLine := pad("x "+escaped, 80), pad(`x clean \n line`, 80)
+	const (
+		whole = iota
+		rescanned
+		changed
+	)
 	for _, c := range []struct {
 		name    string
 		project dictionary.Project
-		first   string
+		texts   []string
+		cycle   bool
+		want    int
 	}{
-		{"escapes", dictionary.Project{}, `line \n one` + "\n"},
-		{"project patterns", dictionary.Project{SecretPatterns: []*regexp2.Regexp{never}}, "line one\n"},
+		{"raw secret, rewritten in place", builtins, []string{rawLine, "X" + rawLine[1:]}, false, whole},
+		{"raw secret, truncated", builtins, []string{rawLine, rawLine[:5]}, false, whole},
+		{"raw secret, truncated and grown", builtins, []string{rawLine, strings.Repeat("y", 200)}, false, whole},
+		{"raw secret, keeps changing", builtins, []string{rawLine, cleanLine}, true, whole},
+		{"clean, then an escaped secret written in place", builtins, []string{cleanLine, escapedLine}, false, whole},
+		{"escaped secret, then clean", builtins, []string{escapedLine, cleanLine}, false, rescanned},
+		{"clean, changed once", builtins, []string{cleanLine, strings.ToUpper(cleanLine)}, false, rescanned},
+		{"clean, truncated", builtins, []string{cleanLine, cleanLine[:3]}, false, rescanned},
+		{"clean, appended to", builtins, []string{cleanLine, cleanLine + rawLine}, false, rescanned},
+		{"escaped secret, keeps changing", builtins, []string{escapedLine, cleanLine}, true, changed},
+		{"clean, keeps changing", builtins, []string{cleanLine, strings.ToUpper(cleanLine)}, true, changed},
+		{"raw secret, rewritten, project pass", project, []string{"x " + raw + "\n", "X " + raw + "\n"}, false, whole},
+		{"project secret, then clean", project, []string{"NEVER-1\n", "clean!!\n"}, false, rescanned},
+		{"clean, then a project secret", project, []string{"clean!!\n", "NEVER-1\n"}, false, rescanned},
+		{"project secret, keeps changing", project, []string{"NEVER-1\n", "clean!!\n"}, true, changed},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, err := patterns(c.project)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, later := range []string{"line two\n", strings.ToUpper(c.first), c.first[:3]} {
-				text := &changing{texts: [][]byte{[]byte(c.first), []byte(later)}}
-				f, err := s.find(text, int64(len(c.first)))
-				if !errors.Is(err, errChanged) {
-					t.Fatalf("text %q then %q: got %+v %v, want errChanged", c.first, later, f, err)
-				}
+			text := &changing{cycle: c.cycle}
+			for _, t := range c.texts {
+				text.texts = append(text.texts, []byte(t))
 			}
-			// Bytes appended after the first read are not part of the text the scan read.
-			later := c.first + "NEVER-1 ghp_" + strings.Repeat("A", 36) + "\n"
-			f, err := s.find(&changing{texts: [][]byte{[]byte(c.first), []byte(later)}}, int64(len(c.first)))
-			if err != nil || f.found() || f.size != int64(len(c.first)) {
-				t.Fatalf("text %q then %q: got %+v %v, want the first text, clean", c.first, later, f, err)
+			got, err := s.find(text, int64(len(c.texts[0])))
+			switch c.want {
+			case whole:
+				if err != nil || !got.whole {
+					t.Fatalf("got %+v %v, want the whole text", got, err)
+				}
+			case changed:
+				if !errors.Is(err, errChanged) || got.found() {
+					t.Fatalf("got %+v %v, want errChanged", got, err)
+				}
+			case rescanned:
+				// The text as the scan read it whole: the last one, up to the length the first
+				// read of the attempt saw.
+				last := []byte(c.texts[len(c.texts)-1])
+				want, wantErr := s.find(bytes.NewReader(last), int64(len(last)))
+				if strings.HasPrefix(c.texts[1], c.texts[0]) {
+					want, wantErr = s.find(bytes.NewReader([]byte(c.texts[0])), int64(len(c.texts[0])))
+				}
+				if err != nil || wantErr != nil || got.whole != want.whole || !slices.Equal(got.spans, want.spans) || got.size != want.size {
+					t.Fatalf("got %+v %v, want %+v %v", got, err, want, wantErr)
+				}
 			}
 		})
 	}

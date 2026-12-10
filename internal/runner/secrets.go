@@ -121,7 +121,8 @@ type span [2]int64
 // finding is what find found in a text.
 type finding struct {
 	spans []span
-	// whole is a project pattern match of no text: a secret whose extent is unknown.
+	// whole is a secret whose extent is unknown: a project pattern match of no text, or a text that
+	// changed after the scan found a secret in it.
 	whole bool
 	// large is a text over projectCap, which the project patterns did not scan.
 	large bool
@@ -134,6 +135,10 @@ type finding struct {
 // errChanged is a text whose bytes changed between two reads of one scan, so what it holds now
 // was never scanned.
 var errChanged = errors.New("changed while verilex scanned it")
+
+// scanAttempts is how many times find scans a text that changes between its reads before it
+// gives up with errChanged.
+const scanAttempts = 3
 
 // reread reads the bytes of r that the scan read first, hashed into the returned hash.
 func (f finding) reread(r io.Reader) (io.Reader, hash.Hash) {
@@ -148,15 +153,40 @@ func (f finding) same(h hash.Hash, n int64) bool {
 
 func (f finding) found() bool { return f.whole || len(f.spans) > 0 }
 
+// changed is the result for a text that a later read of the scan found changed: the whole text
+// when the scan found a secret in any read of it, so no byte of the file survives a redaction,
+// and errChanged otherwise, so find scans it again.
+func (f finding) changed() (finding, error) {
+	if !f.found() {
+		return f, errChanged
+	}
+	f.whole = true
+	return f, nil
+}
+
 // find returns where the secret patterns match in the text r reads from its start. Bytes that are
 // not UTF-8 match as U+FFFD and are kept outside a match. The patterns also run on the text with
 // its JSON escapes decoded, as decoding would show it, so a token written as ghp\u005f... is found
 // in any file and in a report verilex cannot decode whole, and a match spans the escapes it covers.
 // size is the text's length as its file reports it, only to size the buffers: a procfs file
-// reports 0 and cannot seek to its end, so the scan never asks the text itself. The text is the
-// bytes the first read finds: a later read sees only that many, and errChanged when they differ,
-// as when a live writer truncates the file.
+// reports 0 and cannot seek to its end, so the scan never asks the text itself.
+//
+// The text is the bytes the first read finds: a later read sees only that many, so bytes a live
+// writer appends are not part of it. When a later read finds those bytes changed, as when a live
+// writer truncates or rewrites the file, a text in which any read found a secret is whole, and
+// any other text is scanned again from its start, up to scanAttempts times in all, and is then
+// errChanged.
 func (s secrets) find(r io.ReadSeeker, size int64) (finding, error) {
+	for attempt := 1; ; attempt++ {
+		f, err := s.findOnce(r, size)
+		if !errors.Is(err, errChanged) || attempt == scanAttempts {
+			return f, err
+		}
+	}
+}
+
+// findOnce is one attempt of find.
+func (s secrets) findOnce(r io.ReadSeeker, size int64) (finding, error) {
 	f := finding{}
 	length := int64(64 << 10)
 	if size > 0 {
@@ -179,12 +209,12 @@ func (s secrets) find(r io.ReadSeeker, size int64) (finding, error) {
 		if err != nil {
 			return f, err
 		}
+		f.spans = append(f.spans, spans...)
 		if !unescape {
 			f.size, f.sum = d.at, [sha256.Size]byte(h.Sum(nil))
 		} else if !f.same(h, d.at) {
-			return f, errChanged
+			return f.changed()
 		}
-		f.spans = append(f.spans, spans...)
 		length, escaped = d.at, d.escaped
 	}
 	if len(s.project) == 0 {
@@ -203,7 +233,7 @@ func (s secrets) find(r io.ReadSeeker, size int64) (finding, error) {
 		return f, err
 	}
 	if !f.same(h, int64(len(data))) {
-		return f, errChanged
+		return f.changed()
 	}
 	spans, whole, err := findWhole(data, s.project)
 	f.spans, f.whole = append(f.spans, spans...), whole

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"os/exec"
@@ -47,14 +48,8 @@ func TestLeftoversIgnoresObserverArg(t *testing.T) {
 	// The loop keeps the shell itself running, with the marker as its $0.
 	observer := startShell(t, []string{"PATH=/usr/bin:/bin"}, "while :; do sleep 1; done", marker)
 	carrier := startShell(t, []string{"PATH=/usr/bin:/bin", marker}, "while :; do sleep 1; done", "carrier")
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		args, err := unix.SysctlRaw("kern.procargs2", observer)
-		if err == nil && bytes.Contains(args, []byte(marker)) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the observer's arguments never named %s: %q, %v", marker, args, err)
-		}
+	if args, err := unix.SysctlRaw("kern.procargs2", observer); err != nil || !bytes.Contains(args, []byte(marker)) {
+		t.Fatalf("the observer's arguments do not name %s: %q, %v", marker, args, err)
 	}
 	found, err := leftovers(0, 0, marker)
 	if err != nil {
@@ -69,11 +64,18 @@ func TestLeftoversIgnoresObserverArg(t *testing.T) {
 	}
 }
 
-// startShell runs a shell script with the environment env and $0 set to name, and returns its pid.
+// startShell runs a shell script with the environment env and $0 set to name, and returns its pid
+// once the shell runs the script. Until then the process is starting: /bin/sh execs the selected
+// shell, which imports its environment, and a read of its environment can miss marker (see
+// leftoverSettle).
 func startShell(t *testing.T, env []string, script, name string) int {
 	t.Helper()
-	cmd := exec.Command("/bin/sh", "-c", script, name)
+	cmd := exec.Command("/bin/sh", "-c", "echo started; "+script, name)
 	cmd.Env = env
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -81,5 +83,8 @@ func startShell(t *testing.T, env []string, script, name string) int {
 		cmd.Process.Kill()
 		cmd.Wait()
 	})
+	if line, err := bufio.NewReader(out).ReadString('\n'); line != "started\n" {
+		t.Fatalf("the shell %s wrote %q, %v, want started", name, line, err)
+	}
 	return cmd.Process.Pid
 }

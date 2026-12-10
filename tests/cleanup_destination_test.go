@@ -84,6 +84,9 @@ var plants = map[string]struct{ plant, effect string }{
 	"record-dir":                      {`rm -f "$run/run.json" && mkdir "$run/run.json"`, "green"},
 	"record-closed-dir":               {`rm -f "$run/run.json" && mkdir -m 000 "$run/run.json"`, "green"},
 	"lock-closed-dir":                 {`rm -f "$run/run.lock" && mkdir -m 000 "$run/run.lock"`, "green"},
+	// Issue #187 (S5, V1): a read-only directory holding entries is emptied and replaced.
+	"record-read-only-full-dir": {`rm -f "$run/run.json" && mkdir -p "$run/run.json/sub" && : > "$run/run.json/sub/x" && chmod 500 "$run/run.json/sub" "$run/run.json"`, "green"},
+	"lock-read-only-full-dir":   {`rm -f "$run/run.lock" && mkdir -p "$run/run.lock/sub" && : > "$run/run.lock/sub/x" && chmod 500 "$run/run.lock/sub" "$run/run.lock"`, "green"},
 }
 
 // plantingWord adds a word that leaves plant in its run directory and passes.

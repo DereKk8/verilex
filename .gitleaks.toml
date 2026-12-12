@@ -94,6 +94,14 @@ keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
     [[rules.allowlists]]
     regexes = ['''^(?:[a-z_./-]+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)$''']
 
+    # Two commits of PR 239 hold the made-up release label `ReleaseCandidate42` in a second list on a
+    # secret-named list's line: the clean other-json fixture (eca4603) and its docs example (972e9de). The
+    # label is a clean sibling value, never a secret, and the fallback reads it only because it shares the line.
+    [[rules.allowlists]]
+    condition = "AND"
+    commits = ["eca4603b63eb057e2d5d4b735a4d17432f01a236", "972e9de50f0c213dab11170c8cda8273d3b845b4"]
+    regexes = ['''^ReleaseCandidate42$''']
+
 # A secret-named key that opens a list: only a condition of the rule above, never a finding of its own.
 [[rules]]
 id = "secret-named-list-key"

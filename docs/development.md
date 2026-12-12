@@ -31,8 +31,11 @@ Its `secrets` step scans each commit a branch adds over `origin/main` with a pin
 the rules in `.gitleaks.toml` for a quoted literal under a secret-named key such as `secret_patterns`: alone,
 in a flow list on the key's line, or in a block list added with its key. A block list may be written as YAML,
 or as YAML in Go or Python strings: concatenated, `+`-led, joined (`strings.Join`, `'\n'.join`) or raw-string
-lines, and a quote may be escaped. A rule reads only the list under its key, so a list under another key in
-the same change is not read. A lowercase identifier with a separator, a path, or an upper-case environment
+lines, and a quote may be escaped. The list rules read only the list under their key, so a list under another key in
+the same change is not read, except on the key's own line: there, as on main, an item fallback reads every
+quoted item, so a second list on that line (`{"secret_patterns":[...],"labels":["ReleaseCandidate42"]}`) can be
+a false red. The fallback keeps a later item read when an earlier one holds a bracket the list rules do not
+read as quoted (`os.environ["A"]`, `/[a-z]+/`, `[["a"], "b"]`). A lowercase identifier with a separator, a path, or an upper-case environment
 variable name is never a secret; a random lowercase value is. In a list, every quoted run of 10 or more name
 characters counts whatever its entropy, so a made-up secret joined in a list needs parts shorter than 10.
 The step does not read a flow list that goes on past its key's line (a Go slice over several lines), an

@@ -24,7 +24,8 @@ keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
     regexes = ['''^(?:[a-z]+(?:[_./-][a-z]+)+[_./-]?|/[a-z_./-]*|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)$''']
 
 # The list rules below capture a whole list under a secret-named key, and nothing past its end, so a
-# list under another key in the same change is never read. A list is red when any candidate in it is not
+# list under another key in the same change is not read by them; only the item fallback at the end reads a
+# second list on the key's own line. A list is red when any candidate in it is not
 # one of the two shapes above. Entropy is not checked: gitleaks measures it over the whole list, not per item,
 # so a made-up secret joined from parts in such a list needs parts shorter than 10 characters.
 # The allowlist reads the list as runs of [\w.=+/-] between other characters: a run after a quote must be
@@ -72,3 +73,30 @@ keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
     # Every candidate is a lowercase identifier with a separator, a path or an environment variable name.
     [[rules.allowlists]]
     regexes = ['''^[\w.=+/-]*(?:[^\w.=+/\-'"`\\][\w.=+/-]*|\\[\w.=+/-]*|['"`](?:[\w.=+/-]*$|[\w.=+/-]*[^\w.=+/\-'"`\\][\w.=+/-]*|[\w.=+/-]*\\(?:[\w.=+/-]+|[^\w.=+/\-'"`\\][\w.=+/-]*|\\[\w.=+/-]*|$)|(?:[\w.=+/-]{0,9}|[\w.=+/-]{151,}|[a-z]+(?:[_./-][a-z]+)+[_./-]?|/[a-z_./-]*|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)))*$''']
+
+# A fallback for a flow list that a rule above ends early, at a bracket or brace inside an item it does not
+# read as quoted (`os.environ["A"]`, `/[a-z]+/`, `[["a"], "b"]`, `[][]string{{"a"}, {"b"}}`): any quoted
+# literal after `[`, `{` or `,` on a line whose secret-named key opens a list. A second list on the same line
+# is read too, so it may be a false red, never a false green.
+[[rules]]
+id = "secret-named-flow-item"
+description = "A quoted literal as any item of a list on a secret-named key's line"
+regex = '''(?:\[|\{|,)[ \t]*\\?['"]([\w.=+/-]{10,150})\\?['"]'''
+entropy = 3.0
+keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
+
+    [[rules.required]]
+    id = "secret-named-list-key"
+    withinLines = 0
+
+    # As main's item rule: a lowercase word, identifier or path, or an environment variable name, names a thing.
+    # The list rules above still catch a random lowercase value in a list they read whole.
+    [[rules.allowlists]]
+    regexes = ['''^(?:[a-z_./-]+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)$''']
+
+# A secret-named key that opens a list: only a condition of the rule above, never a finding of its own.
+[[rules]]
+id = "secret-named-list-key"
+description = "A secret-named key that opens a list"
+regex = '''(?im)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}\\?['"]?[ \t]*(?::|=|=>|:=)[ \t]*(?:\[|\{)'''
+skipReport = true

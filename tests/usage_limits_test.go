@@ -119,8 +119,10 @@ func TestUsageDigestNeverWritesTheProductIndex(t *testing.T) {
 	equal[any](t, entry["diff_sha256"], fmt.Sprintf("%x", sha256.Sum256(nil)))
 }
 
-// A Git that outlives the budget is asked to stop, so its own handlers remove any lock it holds.
-func TestUsageDigestStopsSlowGitGently(t *testing.T) {
+// A Git diff that outlasts the usage digest's time limit is stopped, so the run does not wait for
+// it, and the entry keeps the revision without a diff hash. How verilex stops Git is checked in
+// TestReadGitAsksGitToStop, which needs no race with the time limit.
+func TestUsageDigestStopsSlowGit(t *testing.T) {
 	t.Parallel()
 	root := product(t)
 	commitAll(t, root)
@@ -128,20 +130,23 @@ func TestUsageDigestStopsSlowGitGently(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin, mark := t.TempDir(), filepath.Join(t.TempDir(), "signal")
+	bin := t.TempDir()
 	write(t, filepath.Join(bin, "git"), `#!/bin/sh
 case " $* " in
 *" diff "*|*" diff-index "*)
-	trap 'kill $!; echo "TERM $GIT_OPTIONAL_LOCKS" >"$MARK"; exit 143' TERM
-	sleep 10 >/dev/null 2>&1 &
+	trap 'kill $!; exit 143' TERM
+	sleep 60 >/dev/null 2>&1 &
 	wait
 	exit 0 ;;
 esac
 exec "$REAL_GIT" "$@"
 `, 0700)
-	env := map[string]string{"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH"), "MARK": mark, "REAL_GIT": real}
+	env := map[string]string{"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH"), "REAL_GIT": real}
+	started := time.Now()
 	equal(t, verilex(t, root, env, "run", chain).code, 0)
-	equal(t, read(t, mark), "TERM 0\n")
+	if took := time.Since(started); took > 30*time.Second {
+		t.Fatalf("the run took %v, so it waited for the slow Git", took)
+	}
 	entry := usageJSON(t, root, nil)["entries"].([]any)[0].(map[string]any)
 	_, hashed := entry["diff_sha256"]
 	equal(t, hashed, false)

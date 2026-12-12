@@ -2,6 +2,7 @@ package tests
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -233,6 +234,64 @@ func TestCleanupFolderMadeReadOnlyAfterTheCheck(t *testing.T) {
 
 // The runs folder moved aside after cleanup checked the run directory, and before it reads the
 // kept runs' records, still lets a continuing run tear its instance down. Issue #233 (S2).
+// Rule: a runs folder a process moves after cleanup checked the run directory and opened
+// frame-cleanup is a replaced run directory, as one moved before the check is: the teardown runs
+// in a new private folder and the run names the replacement, never a blocked frame-cleanup or a
+// pending cleanup. Issue #243 (S1).
+func TestRunsFolderMovedAfterCleanupOpensItsFolder(t *testing.T) {
+	root := product(t)
+	admitted(t, root, "store-open")
+	kept := keptRecord(t, verilex(t, root, nil, "run", "--json", "--keep", "store-open"))
+	done := verilex(t, root, map[string]string{"VERILEX_FAULT_CLEANUP_MOVE_RUNS": "1", "TMPDIR": t.TempDir()}, "run", "--json", "--continue", kept.Run, "store-open")
+	equal(t, done.code, 2)
+	equal(t, stores(t, root), []string{})
+	var record runner.Record
+	if err := json.Unmarshal([]byte(done.stdout), &record); err != nil {
+		t.Fatal(err, done.stdout, done.stderr)
+	}
+	equal(t, record.Cleanup, "done")
+	equal(t, *record.Verdict, "inconclusive")
+	contains(t, *record.Reason, "run directory was replaced or removed; cleanup evidence in ")
+}
+
+// Rule: a plain cleanup whose runs folder a process moves after it opened frame-cleanup tears
+// the instance down and names the replaced run directory. Issue #243 (S1).
+func TestRunsFolderMovedAfterPlainCleanupOpensItsFolder(t *testing.T) {
+	root := product(t)
+	admitted(t, root, "store-open")
+	kept := keptRecord(t, verilex(t, root, nil, "run", "--json", "--keep", "store-open"))
+	done := verilex(t, root, map[string]string{"VERILEX_FAULT_CLEANUP_MOVE_RUNS": "1", "TMPDIR": t.TempDir()}, "cleanup", kept.Run)
+	equal(t, stores(t, root), []string{})
+	equal(t, done.code, 2)
+	contains(t, done.stderr, "verilex: refused: run directory was replaced or removed; cleanup evidence in ")
+}
+
+// Rule: a word whose evidence folder a process makes unwritable before the word starts is
+// inconclusive and names the folder; the word never starts, the run never names a false cause, and
+// the teardown runs. Issue #243 (AT1).
+func TestWordEvidenceFolderRefusedBeforeStart(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"500", "0"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			root := product(t)
+			done := verilex(t, root, map[string]string{"VERILEX_FAULT_WORD_CHMOD": "02-item-stored=" + mode}, "run", "--json", chain)
+			equal(t, done.code, 2)
+			equal(t, stores(t, root), []string{})
+			var record runner.Record
+			if err := json.Unmarshal([]byte(done.stdout), &record); err != nil {
+				t.Fatal(err, done.stdout, done.stderr)
+			}
+			equal(t, record.Cleanup, "done")
+			equal(t, *record.Verdict, "inconclusive")
+			equal(t, len(record.Words), 2)
+			equal(t, record.Words[1].Verdict, "inconclusive")
+			equal(t, *record.Words[1].Exit, 2)
+			equal(t, fmt.Sprint(record.Words[1].Reason), "cannot scan evidence 02-item-stored: permission denied")
+		})
+	}
+}
+
 func TestRunsFolderMovedAsCleanupStarts(t *testing.T) {
 	root := product(t)
 	admitted(t, root, "store-open")

@@ -14,6 +14,8 @@ import (
 
 	"github.com/dlclark/regexp2"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/DereKk8/verilex/internal/glob"
 )
 
 var frameSteps = []string{"launch", "doctor", "cleanup"}
@@ -170,7 +172,7 @@ func CompilePattern(pattern string) (*regexp2.Regexp, error) {
 // Load reads a project's claims and its words and binds each word to the claim it pins. Claim
 // sources come back without Covered, which depends on admissions: lifecycle.Load fills it.
 func Load(p Project) (map[string]Claim, []Word, error) {
-	paths, err := filepath.Glob(filepath.Join(p.Dir(), "words", "*", "word.md"))
+	paths, err := glob.Under(p.Dir(), "words/*/word.md")
 	if err != nil {
 		return nil, nil, err
 	}

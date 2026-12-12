@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DereKk8/verilex/internal/glob"
 	"github.com/DereKk8/verilex/internal/runner"
 	"github.com/DereKk8/verilex/internal/verdict"
 )
@@ -161,7 +162,7 @@ func (s Store) Read() (Report, error) {
 		if err != nil {
 			return result, err
 		}
-		notes, err := filepath.Glob(filepath.Join(s.Dir, dir.Name(), "annotations", "*.json"))
+		notes, err := glob.Under(filepath.Join(s.Dir, dir.Name(), "annotations"), "*.json")
 		if err != nil {
 			return result, err
 		}

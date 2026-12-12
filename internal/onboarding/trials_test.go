@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/DereKk8/verilex/internal/cli"
+	"github.com/DereKk8/verilex/internal/glob"
 	"github.com/DereKk8/verilex/internal/onboarding"
 )
 
@@ -45,7 +46,7 @@ func TestTrialDoesNotRunAloneWhenAnotherTrialsProcessDidNotStop(t *testing.T) {
 	if stops != 1 {
 		t.Errorf("stopped strays %d times, want 1", stops)
 	}
-	alone, err := filepath.Glob(filepath.Join(root, "..", "state", "tally", "onboarding", "store-open", "*", "trials", "*-alone"))
+	alone, err := glob.Under(filepath.Join(root, "..", "state", "tally", "onboarding", "store-open"), "*/trials/*-alone")
 	if err != nil || len(alone) > 0 {
 		t.Errorf("a trial ran alone while another trial's process still ran: %v %v", alone, err)
 	}

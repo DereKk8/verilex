@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -224,9 +225,9 @@ func Validate(b *Bundle, root string) []error {
 			errs = append(errs, fmt.Errorf("%s: the index calls it %q, but its first heading is not `# %s`", p.File, p.Title, p.Title))
 		}
 	}
-	files, _ := filepath.Glob(filepath.Join(root, "docs", "*.md"))
+	files, _ := fs.Glob(os.DirFS(filepath.Join(root, "docs")), "*.md")
 	for _, f := range files {
-		slug := strings.TrimSuffix(filepath.Base(f), ".md")
+		slug := strings.TrimSuffix(f, ".md")
 		if slug != "README" && !listed[slug] {
 			errs = append(errs, fmt.Errorf("docs/%s.md is not listed in docs/README.md, so the site never shows it", slug))
 		}

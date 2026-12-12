@@ -76,6 +76,29 @@ func TestValidateNamesEveryBrokenLink(t *testing.T) {
 	}
 }
 
+// A checkout path holding [ is a path, never a glob pattern: Validate still finds a page left
+// out of the index. Issue #242.
+func TestValidateFindsAnOrphanUnderAGlobCharacterPath(t *testing.T) {
+	for _, name := range []string{"repo[1]", "repo[old"} {
+		root := filepath.Join(t.TempDir(), name)
+		write(t, root, "README.md", "# x\n")
+		write(t, root, "docs/README.md", "# Docs\n\nIntro.\n\n## Start\n\n- [Alpha](a.md): the first page.\n")
+		write(t, root, "docs/a.md", "# Alpha\n")
+		write(t, root, "docs/orphan.md", "# Orphan\n")
+		b, err := Load(root, defaultRepo, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, err := range Validate(b, root) {
+			got = append(got, err.Error())
+		}
+		if want := "docs/orphan.md is not listed in docs/README.md, so the site never shows it"; strings.Join(got, "\n") != want {
+			t.Errorf("%s: errors %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestIndexItemsMustBePageLinks(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "docs/README.md", "# Docs\n\n## Start\n\n- Alpha, the first page\n")

@@ -19,6 +19,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/DereKk8/verilex/internal/featuremap"
+	"github.com/DereKk8/verilex/internal/glob"
 )
 
 // claimFormat changes whenever the meaning of a claim fingerprint changes.
@@ -135,7 +136,7 @@ func (p Project) ClaimsDir() string { return filepath.Join(p.Dir(), "claims") }
 
 // LoadClaims reads every claim of a project, keyed by name.
 func LoadClaims(p Project) (map[string]Claim, error) {
-	paths, err := filepath.Glob(filepath.Join(p.ClaimsDir(), "*.yaml"))
+	paths, err := glob.Under(p.ClaimsDir(), "*.yaml")
 	if err != nil {
 		return nil, err
 	}

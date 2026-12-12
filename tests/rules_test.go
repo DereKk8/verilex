@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DereKk8/verilex/internal/glob"
 	"github.com/DereKk8/verilex/internal/runner"
 )
 
@@ -457,7 +458,7 @@ func TestFreshAndKeepAlwaysRunLive(t *testing.T) {
 
 func lastRunOf(t *testing.T, root string, match func(runner.Record) bool) runner.Record {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(filepath.Dir(root), "state", "tally", "runs", "*", "run.json"))
+	paths, err := glob.Under(filepath.Join(filepath.Dir(root), "state", "tally", "runs"), "*/run.json")
 	if err != nil {
 		t.Fatal(err)
 	}

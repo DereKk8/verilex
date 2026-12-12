@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/DereKk8/verilex/internal/glob"
 	"github.com/DereKk8/verilex/internal/ledger"
 	"github.com/DereKk8/verilex/internal/stamp"
 )
@@ -99,7 +100,7 @@ func TestConcurrentRecordsKeepEveryPass(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	files, err := filepath.Glob(filepath.Join(dir, "passes", slot, "*.json"))
+	files, err := glob.Under(filepath.Join(dir, "passes", slot), "*.json")
 	if err != nil || len(files) != n {
 		t.Fatalf("%d passes on record, want %d: %v", len(files), n, err)
 	}

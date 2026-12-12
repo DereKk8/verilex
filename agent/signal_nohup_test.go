@@ -35,7 +35,7 @@ func TestNohupRunSurvivesHangup(t *testing.T) {
 	defer cmd.Process.Kill()
 	var hold []string
 	for deadline := time.Now().Add(10 * time.Second); len(hold) != 1 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		hold, _ = filepath.Glob(filepath.Join(tmp, "verilex-agent-*", "brain", "home", "hold"))
+		hold, _ = globUnder(tmp, "verilex-agent-*/brain/home/hold")
 	}
 	if len(hold) != 1 {
 		t.Fatalf("the brain never held\nstderr: %s", stderr.String())

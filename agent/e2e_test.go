@@ -83,6 +83,17 @@ func TestMain(m *testing.M) {
 
 // prepareAdmittedTemplate builds one real admitted copy of the tally sample so tests that start
 // from an admitted product copy its files instead of repeating the same onboarding runs.
+// globUnder returns the paths under dir that match pattern, a slash-separated pattern relative to
+// dir, so a TMPDIR that holds [, * or ? is never read as part of the pattern. The core module
+// owns the same rule in internal/glob, which this module cannot import.
+func globUnder(dir, pattern string) ([]string, error) {
+	names, err := fs.Glob(os.DirFS(dir), pattern)
+	for i, name := range names {
+		names[i] = filepath.Join(dir, filepath.FromSlash(name))
+	}
+	return names, err
+}
+
 func prepareAdmittedTemplate(work, dest, ledger string) error {
 	if err := copyDir(filepath.Join(repo, "tests", "fixtures", "tally"), dest); err != nil {
 		return err
@@ -725,7 +736,7 @@ func launchHeldEnv(t *testing.T, dir, verilex, brain string, env []string, args 
 	}()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if matches, _ := filepath.Glob(filepath.Join(tmp, "verilex-agent-*", "brain", "home", "hold")); len(matches) == 1 {
+		if matches, _ := globUnder(tmp, "verilex-agent-*/brain/home/hold"); len(matches) == 1 {
 			return held{root: filepath.Dir(filepath.Dir(filepath.Dir(matches[0]))), done: done}
 		}
 		select {
@@ -812,7 +823,7 @@ func launchTimed(t *testing.T, dir, verilex, brain string, env []string, marker 
 				return
 			default:
 			}
-			if matches, _ := filepath.Glob(filepath.Join(tmp, "verilex-agent-*", "brain", "home", marker)); len(matches) == 1 {
+			if matches, _ := globUnder(tmp, "verilex-agent-*/brain/home/"+marker); len(matches) == 1 {
 				timer.ended = time.Now()
 				timer.stop()
 				return
@@ -868,7 +879,7 @@ func runTemp(t *testing.T) string {
 
 func runRoot(t *testing.T, tmp string) string {
 	t.Helper()
-	matches, err := filepath.Glob(filepath.Join(tmp, "verilex-agent-*"))
+	matches, err := globUnder(tmp, "verilex-agent-*")
 	if err != nil || len(matches) != 1 {
 		t.Fatalf("run directories in %s: %v", tmp, matches)
 	}

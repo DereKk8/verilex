@@ -3,7 +3,6 @@ package e2e_test
 import (
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -38,7 +37,7 @@ func TestHangupTwiceLeavesNoRunDirectory(t *testing.T) {
 			defer cmd.Process.Kill()
 			held := false
 			for deadline := time.Now().Add(10 * time.Second); !held && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-				matches, _ := filepath.Glob(filepath.Join(tmp, "verilex-agent-*", "brain", "home", "hold"))
+				matches, _ := globUnder(tmp, "verilex-agent-*/brain/home/hold")
 				held = len(matches) == 1
 			}
 			if !held {
@@ -66,7 +65,7 @@ func TestHangupTwiceLeavesNoRunDirectory(t *testing.T) {
 			if stdout.String() != "" || !strings.Contains(stderr.String(), "interrupted") {
 				t.Fatalf("stdout %q stderr %q", stdout.String(), stderr.String())
 			}
-			if left, _ := filepath.Glob(filepath.Join(tmp, "verilex-agent-*")); len(left) != 0 {
+			if left, _ := globUnder(tmp, "verilex-agent-*"); len(left) != 0 {
 				t.Fatalf("run directories left behind: %v", left)
 			}
 		})

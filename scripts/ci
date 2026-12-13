@@ -56,11 +56,19 @@ secrets() (
   octopus="$(git rev-list --min-parents=3 "$main..HEAD")"
   [ -z "$octopus" ] ||
     { echo "secrets: merge ${octopus:0:12} has more than two parents, which the scan cannot read; merge one branch at a time"; return 1; }
+  # A shallow clone shows a boundary commit with no parents, so the branch commits behind it would go unread.
+  shallow="$(git rev-parse --git-path shallow)"
+  if [ -s "$shallow" ]; then
+    cut="$(git rev-list "$main..HEAD" | grep -Fxf "$shallow" | head -n 1)" || :
+    [ -z "$cut" ] ||
+      { echo "secrets: the clone is shallow at ${cut:0:12}, so the branch commits behind it cannot be scanned (run: git fetch --unshallow origin)"; return 1; }
+  fi
   tools="$(mktemp -d)"
   trap 'remove_temp "$tools"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  GOBIN="$tools" go install "$gitleaks"
+  GOBIN="$tools" go install "$gitleaks" ||
+    { echo "secrets: go install $gitleaks failed, so no commit was scanned"; return 1; }
   # One line per finding: commit, file:line and rule, never the secret.
   printf '%s' '{{ range . }}{{ printf "%.12s" .Commit }} {{ .File }}:{{ .StartLine }} {{ .RuleID }}{{ "\n" }}{{ end }}' > "$tools/report"
   # A finding exits 3, so a gitleaks failure (1) is never reported as a secret.

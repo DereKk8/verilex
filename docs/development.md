@@ -35,11 +35,14 @@ lines, and a quote may be escaped. The list rules read only the list under their
 the same change is not read, except on the key's own line: there, as on main, an item fallback reads every
 quoted item, so a second list on that line (`{"secret_patterns":[...],"labels":["ReleaseCandidate42"]}`) can be
 a false red. The fallback keeps a later item read when an earlier one holds a bracket the list rules do not
-read as quoted (`os.environ["A"]`, `/[a-z]+/`, `[["a"], "b"]`). A lowercase identifier with a separator, a path, or an upper-case environment
+read as quoted (`os.environ["A"]`, `/[a-z]+/`, `[["a"], "b"]`). Main's block-item fallback also stays: it
+reads every quoted `- item` in a change hunk that holds a secret-named key, so an item after a blank line, a
+`\n` in an earlier item or comment, or a nested key is still read. As on main, a clean `- item` of another
+list in that hunk, or below a key with a trailing comment (`token: # the bot's`), can be a false red. A lowercase identifier with a separator, a path, or an upper-case environment
 variable name is never a secret; a random lowercase value is. In a list, every quoted run of 10 or more name
 characters counts whatever its entropy, so a made-up secret joined in a list needs parts shorter than 10.
 The step does not read a flow list that goes on past its key's line (a Go slice over several lines), an
-unquoted list item, an item after a blank line, or an item added to a list whose key the commit does not add.
+unquoted list item, or an item added to a list whose key the commit does not add.
 The step refuses a merge of more than two parents, a `.gitleaksignore`, and a shallow clone that cuts the
 branch. It fails with "no commit was scanned" when gitleaks cannot be installed, when git errors or is
 killed, or when gitleaks itself fails, so a failure to scan is never reported as a found secret. A test that needs a made-up secret builds it at run time

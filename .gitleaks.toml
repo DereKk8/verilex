@@ -24,14 +24,14 @@ keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
     regexes = ['''^(?:[a-z]+(?:[_./-][a-z]+)+[_./-]?|/[a-z_./-]*|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)$''']
 
 # The list rules below capture a whole list under a secret-named key, and nothing past its end, so a
-# list under another key in the same change is not read by them; only the item fallback at the end reads a
-# second list on the key's own line. A list is red when any candidate in it is not
+# list under another key in the same change is not read by them; main's item fallbacks at the end read a
+# second list on the key's own line, and any `- item` in a hunk that holds a secret-named key. A list is red when any candidate in it is not
 # one of the two shapes above. Entropy is not checked: gitleaks measures it over the whole list, not per item,
 # so a made-up secret joined from parts in such a list needs parts shorter than 10 characters.
 # The allowlist reads the list as runs of [\w.=+/-] between other characters: a run after a quote must be
 # one of the shapes, or shorter than 10 or longer than 150, whenever a quote or an escaped quote follows it.
-# Not read: a flow list that goes on past its key's line, an unquoted item, an item after a blank line, and
-# an item added to a list whose key the commit does not add.
+# Not read: a flow list that goes on past its key's line, an unquoted item, and an item added to a list whose
+# key the commit does not add.
 
 # A flow list on the key's line: `secret_patterns: ['a', 'b']`, JSON `"secret_patterns":["a","b"]`, or a Go
 # slice `secretPatterns := []string{"a", "b"}`. The list ends at the first `]` or `}` outside a quoted item;
@@ -108,3 +108,48 @@ id = "secret-named-list-key"
 description = "A secret-named key that opens a list"
 regex = '''(?im)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}\\?['"]?[ \t]*(?::|=|=>|:=)[ \t]*(?:\[|\{)'''
 skipReport = true
+
+# Fallback for a block list the block-list rule ends early (a literal `\n`, a blank line, a nested key): main's
+# block-item rule, unchanged, so every block item main's gate finds is still found.
+[[rules]]
+id = "secret-named-block-item"
+description = "A quoted literal as an item of a YAML block list under a secret-named key"
+regex = '''(?m)^[ \t]*(?:['"][ \t]*)?-[ \t]*\\?['"]([\w.=+/-]{10,150})\\?['"]'''
+entropy = 3.0
+keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
+
+    [[rules.required]]
+    id = "secret-named-block-key"
+
+    [[rules.allowlists]]
+    regexes = ['''^(?:[a-z_./-]+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)$''']
+
+    # Commit eca4603 of PR 239 holds the made-up release label `ReleaseCandidate42` as a clean item of a
+    # sibling list in the same hunk as a secret-named list (the other-block and other-concat fixtures). The
+    # label is never a secret; the fallback reads it only because it shares the hunk.
+    [[rules.allowlists]]
+    condition = "AND"
+    commits = ["eca4603b63eb057e2d5d4b735a4d17432f01a236"]
+    regexes = ['''^ReleaseCandidate42$''']
+
+# Main's list-key condition, for the block-item fallback only.
+[[rules]]
+id = "secret-named-block-key"
+description = "A secret-named key that opens a list"
+regex = '''(?im)(?:secret|token|passw(?:or)?d|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[\w.-]{0,20}\\?['"]?[ \t]*(?::|=|=>|:=)[ \t]*(?:\[|\\n|#.*$|$)'''
+skipReport = true
+
+# Main's `\n  - item` alternative of its flow-item rule, for a block list inside a one-line string.
+[[rules]]
+id = "secret-named-string-item"
+description = "A quoted literal as a `\\n - item` of a block list in a string on a secret-named key's line"
+regex = '''\\n[ \t]*-[ \t]*\\?['"]([\w.=+/-]{10,150})\\?['"]'''
+entropy = 3.0
+keywords = ["secret", "token", "passw", "passphrase", "credential", "key"]
+
+    [[rules.required]]
+    id = "secret-named-block-key"
+    withinLines = 0
+
+    [[rules.allowlists]]
+    regexes = ['''^(?:[a-z_./-]+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)$''']

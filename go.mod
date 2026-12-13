@@ -1,6 +1,6 @@
 module github.com/DereKk8/verilex
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/dlclark/regexp2 v1.11.5

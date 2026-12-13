@@ -1,14 +1,19 @@
 package runner
 
 import (
+	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
-	"github.com/dlclark/regexp2"
 )
 
 // A scan whose hold fails, even with a permission error such as unreadable evidence gives, stops
@@ -203,7 +208,7 @@ func TestScanHoldsBeforeReplacingSecretLink(t *testing.T) {
 }
 
 // scanPath scans the directory at dir through its handle, as cleanup does.
-func scanPath(t *testing.T, dir string, p []*regexp2.Regexp, hold func(Scan) error) (Scan, error) {
+func scanPath(t *testing.T, dir string, p secrets, hold func(Scan) error) (Scan, error) {
 	t.Helper()
 	d, err := openDir(dir)
 	if err != nil {
@@ -211,4 +216,179 @@ func scanPath(t *testing.T, dir string, p []*regexp2.Regexp, hold func(Scan) err
 	}
 	defer d.close()
 	return scanDir(d, p, hold)
+}
+
+// Any error that opening, listing, seeking or reading one evidence entry gives makes that entry
+// unread, so the scan names it and goes on; an error on anything else, such as the redacted copy
+// the scan writes or a hold, still stops the scan (issue #177, ZT S5).
+func TestUnreadableIsAnyErrorReadingTheEntry(t *testing.T) {
+	entry := "/evidence/a-link"
+	for _, c := range []struct {
+		err     error
+		failure string
+		unread  bool
+	}{
+		{unread(&fs.PathError{Op: "read", Path: entry, Err: syscall.EIO}), syscall.EIO.Error(), true},
+		{unread(&fs.PathError{Op: "read", Path: entry, Err: syscall.EINVAL}), syscall.EINVAL.Error(), true},
+		{unread(&fs.PathError{Op: "seek", Path: entry, Err: syscall.ESPIPE}), syscall.ESPIPE.Error(), true},
+		{unread(&fs.PathError{Op: "open", Path: entry, Err: syscall.ENXIO}), syscall.ENXIO.Error(), true},
+		{fmt.Errorf("scanning: %w", unread(&fs.PathError{Op: "read", Path: entry, Err: syscall.EIO})), syscall.EIO.Error(), true},
+		{&fs.PathError{Op: "open", Path: entry, Err: syscall.EACCES}, "", true},
+		{&fs.PathError{Op: "rename", Path: entry, Err: syscall.ENOSPC}, "", false},
+		{holdError{unread(&fs.PathError{Op: "read", Path: entry, Err: syscall.EIO})}, "", false},
+		{errors.New("regex timed out"), "", false},
+	} {
+		failure, ok := unreadable(c.err)
+		if failure != c.failure || ok != c.unread {
+			t.Errorf("%v: got %q %v, want %q %v", c.err, failure, ok, c.failure, c.unread)
+		}
+	}
+}
+
+// A live writer that changes a log after the scan read it, as a server a launch left running does,
+// never gets a byte the scan did not read into the redacted file, and the scan goes on to the next
+// entry: an appended line is left out, and a file that holds other bytes becomes the marker
+// (issue #177, ZT S3, S4).
+func TestRedactionKeepsOnlyTheBytesTheScanRead(t *testing.T) {
+	token := func(c string) string { return "ghp_" + strings.Repeat(c, 36) }
+	scanned := "start " + token("A") + "\n" + strings.Repeat("clean line\n", 10)
+	p, err := patterns(dictionary.Project{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, want string
+		change     func(f *os.File) error
+	}{
+		{"append", "start [redacted]\n" + strings.Repeat("clean line\n", 10), func(f *os.File) error {
+			_, err := f.WriteString("late " + token("B") + "\n")
+			return err
+		}},
+		{"truncate", "[redacted]", func(f *os.File) error { return f.Truncate(3) }},
+		{"truncate and regrow", "[redacted]", func(f *os.File) error {
+			if err := f.Truncate(0); err != nil {
+				return err
+			}
+			_, err := f.WriteString(strings.Repeat("x", 60) + token("B") + "\n" + strings.Repeat("y", len(scanned)))
+			return err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, data := range map[string]string{"a.log": scanned, "z.log": "config " + token("C") + "\n"} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writer, err := os.OpenFile(filepath.Join(dir, "a.log"), os.O_WRONLY|os.O_APPEND, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Close()
+			calls := 0
+			found, err := scanPath(t, dir, p, func(Scan) error {
+				calls++
+				return c.change(writer)
+			})
+			if err != nil || found.Leak != "a.log" || calls != 1 {
+				t.Fatalf("got %+v %v after %d holds", found, err, calls)
+			}
+			for name, want := range map[string]string{"a.log": c.want, "z.log": "config [redacted]\n"} {
+				if data, _ := os.ReadFile(filepath.Join(dir, name)); string(data) != want {
+					t.Fatalf("%s holds %q, want %q", name, data, want)
+				}
+			}
+		})
+	}
+}
+
+// liveWriterEnv names the file a child process of TestAFileALiveWriterKeepsRewritingKeepsNoSecret
+// keeps rewriting.
+const liveWriterEnv = "VERILEX_TEST_LIVE_WRITER"
+
+// A file a live writer keeps rewriting in place while the scan reads it, as a server keeps a status
+// line current, never keeps a secret: when any read, the JSON escape pass included, found one, the
+// file is the leak and holds only the marker; a file in which no read found one changed under
+// every scan, so no scan covered it whole, and it holds only the marker and is unread. The scan
+// goes on to z.log. The writer is a process of its own, as a server is, so it rewrites the file
+// while the scan runs whatever the scheduler of this process does (issue #177, ZT S1 of the
+// re-check at ccb7d70).
+func TestAFileALiveWriterKeepsRewritingKeepsNoSecret(t *testing.T) {
+	if path := os.Getenv(liveWriterEnv); path != "" {
+		writer, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The test kills the writer; a writer whose test died stops on its own.
+		parent, end := os.Getppid(), time.Now().Add(time.Minute)
+		for n := 1; os.Getppid() == parent && time.Now().Before(end); n++ {
+			if _, err := writer.WriteAt([]byte(fmt.Sprintf("%020d", n)), 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return
+	}
+	p, err := patterns(dictionary.Project{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, line string
+		want       Scan
+	}{
+		{"a secret the first read finds", "x ghp_" + strings.Repeat("A", 36) + "\n", Scan{Leak: "a.log"}},
+		{"a secret only the escape pass finds", `x ghp\u005f` + strings.Repeat("B", 36) + "\n", Scan{Leak: "a.log"}},
+		{"no secret", "", Scan{Leak: "z.log", Unread: "a.log", Failure: errChanged.Error()}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			a := filepath.Join(dir, "a.log")
+			zeros := strings.Repeat("0", 20)
+			// Clean lines with an escape, so the escape pass reads the file again after the first.
+			data := zeros + "\n" + c.line + strings.Repeat(`x clean \n line`+"\n", 20000)
+			for path, text := range map[string]string{a: data, filepath.Join(dir, "z.log"): "config ghp_" + strings.Repeat("C", 36) + "\n"} {
+				if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writer := exec.Command(os.Args[0], "-test.run=^TestAFileALiveWriterKeepsRewritingKeepsNoSecret$", "-test.count=1")
+			writer.Env = append(os.Environ(), liveWriterEnv+"="+a)
+			if err := writer.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = writer.Process.Kill(); _ = writer.Wait() }()
+			for {
+				head := make([]byte, len(zeros))
+				f, err := os.Open(a)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = io.ReadFull(f, head)
+				f.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(head) != zeros {
+					break
+				}
+			}
+			found, err := scanPath(t, dir, p, nil)
+			if data, _ := os.ReadFile(filepath.Join(dir, "z.log")); err != nil || found.Leak != c.want.Leak || string(data) != "config [redacted]\n" {
+				t.Fatalf("got %+v %v and z.log %q, want leak %s and z.log redacted", found, err, data, c.want.Leak)
+			}
+			got, _ := os.ReadFile(a)
+			if string(got) == "[redacted]" && found.Unread == c.want.Unread && found.Failure == c.want.Failure {
+				return
+			}
+			// Only when no read of the scan saw the writer's change, which a scheduler that starves
+			// the writer can cause, may the scan read the file whole: it must then keep no secret
+			// and name no unread entry.
+			clean := strings.Repeat("0", len(zeros)) + "\n" + strings.Replace(c.line, "ghp_"+strings.Repeat("A", 36), "[redacted]", 1)
+			clean = strings.Replace(clean, `ghp\u005f`+strings.Repeat("B", 36), "[redacted]", 1) + strings.Repeat(`x clean \n line`+"\n", 20000)
+			if found.Unread != "" || len(got) != len(clean) || string(got[len(zeros):]) != clean[len(zeros):] {
+				t.Fatalf("got %+v and a.log of %d bytes starting %.80q, want a.log to hold only the marker", found, len(got), got)
+			}
+			t.Logf("no read of the scan saw the writer's change, so it read a.log whole")
+		})
+	}
 }

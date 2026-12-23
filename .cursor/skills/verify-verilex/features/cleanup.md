@@ -58,5 +58,5 @@ Preconditions:
 
 ## Gotchas
 
-- `verilex cleanup` evidence lands in the run's `frame-cleanup` directory under `VERILEX_HOME`, not in the session evidence. The `vx` transcript is the durable copy.
+- `verilex cleanup` normally writes evidence to the run's `frame-cleanup` directory under `VERILEX_HOME`. If that path is gone or unusable, read the fallback evidence path in the failure message and copy the files before you remove the verification session. The `vx` transcript keeps the message, including the cause when no evidence directory could be created.
 - The session `cleanup` helper calls `verilex cleanup` for every `cleanup=kept` run before removing `$S`, so a forgotten kept run is still torn down through verilex.

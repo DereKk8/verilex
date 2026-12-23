@@ -23,8 +23,10 @@ This directory is the maintained source for verifying the user-facing behavior o
 ## Proof and skip reporting
 
 - Capture the command and its result, then a second observation from another `vx` call.
-- Exit codes: `run` gives `0` green, `1` red, `2` inconclusive or refused. `plan`, `words`, `runs`, `check`, `index`, `gap`, `new`, `propose`, `admit` give `0` on success and `2` when refused. `onboard` gives `0` onboarded or undecided, `1` rejected, `2` inconclusive or refused.
-- A refusal prints `verilex: refused: ...` on stderr, exits `2`, and adds no run to `verilex runs`.
+- `run` exits `0` for green, `1` for red and `2` for inconclusive or refused. `onboard` exits `0` for onboarded, already onboarded or undecided, `1` for rejected and `2` for inconclusive or refused.
+- `plan` exits `0` for a plan that can run or skip and `2` for an inconclusive claim plan or a refusal. `stale` exits `0` when every claim can skip, `1` when a claim needs a run and `2` for an inconclusive sweep or a refusal.
+- `cleanup` exits `0` when teardown succeeds or none is needed. It exits `2` for a refusal, failed teardown, a run that turns inconclusive, or a late evidence leak. `ticket`, `words`, `claims`, `runs`, `usage`, `check`, `index`, `gap`, `new`, `propose` and `admit` exit `0` on success and `2` when refused.
+- A refusal prints `verilex: refused: ...` on stderr, exits `2`, and adds no run to `verilex runs`. An argument error prints usage and `verilex <command>: error: ...` on stderr, also with exit `2` and no new run.
 - Record the feature file and sub-feature id with every evidence directory.
 - Report an unreachable path with the attempted command and the unmet precondition.
 - Do not report a skipped entry point as verified through a different path.

@@ -21,7 +21,7 @@ Every accepted `verilex run` records its start and its final result in a durable
 
 Preconditions:
 
-- A fresh session that passes the doctor. `vx` refuses a `VERILEX_USAGE_LEDGER` outside `$S`, so the ledger is `$S/home/usage`.
+- A fresh session that passes the doctor. Leave `VERILEX_USAGE_LEDGER` unset for the default `$S/home/usage`. To use a separate ledger, set `VERILEX_USAGE_LEDGER` to a path under `$S`.
 
 - **Empty.** Run `"$S/vx" use-empty verilex usage`. Stdout `usage: 0 runs; green 0, red 0, inconclusive 0, unfinished 0; misses 0; 0.000s; tokens 0 (0 runs unknown, 0 runs estimated)` and `ledger: $S/home/usage`, exit `0`.
 - **Count.** Run `"$S/vx" use-green verilex run 'store-open | item-stored apple' --tokens 1200 --estimated --change review-1` (green, run `<G>`), `TALLY_DEFECT=drop-adds "$S/vx" use-red verilex run 'store-open | item-stored apple'` (red, run `<RD>`) and `"$S/vx" use-uncovered verilex run --changed README.md` (inconclusive). Then run `"$S/vx" use-refused verilex run 'item-stored apple | store-open'` (refused) and `"$S/vx" use-plan verilex plan 'store-open'`.
@@ -38,6 +38,21 @@ Preconditions:
 - **Annotations at the same moment.** Several callers attach token costs to one run at once, for example a retry after a timeout. Run `for i in 1 2 3 4 5 6; do "$S/vx" use-race-$i verilex usage <G> --tokens ${i}00 > "$S/race-$i.out" 2>&1 & done; wait`. Safe result: every call exits `0`, `ls "$S/home/usage/<G>/annotations"` holds one more file per call, and the totals count `<G>`'s tokens once, as one of the six values.
 - **Misses at the same moment.** A coordinator marks several review findings on one run at once. Use a green run with no notes yet: `"$S/vx" use-miss-race-run verilex run --fresh 'store-open | item-stored apple'` (run `<M>`). Run `for r in 1 2 3 4; do for i in $(seq 8); do "$S/vx" use-miss-race-$r-$i verilex usage <M> --miss "finding $r-$i" > "$S/miss-$r-$i.out" 2>&1 & done; wait; done`, then `"$S/vx" use-miss-race-json verilex usage --json`. Safe result: every call exits `0`; `<M>`'s entry lists 32 `misses` whose parsed `recorded` times never go backwards (compare parsed times: RFC3339Nano drops trailing zeros); `miss` equals the last of them; and each file in `$S/home/usage/<M>/annotations` is named `<YYYYMMDDTHHMMSS.nnnnnnnnn>-<hex>.json` with the UTC time its `recorded` holds. Source: issue #81, fixed in https://github.com/DereKk8/verilex/pull/83; scenario from issue #85.
 - **A refused continue.** An agent retries `--continue` on a run another run already continued. See [continue.md](continue.md) **A retry after a refused continue**: no `unfinished` entry is added. Source: the review of #40 (D-1), fixed in #40.
+- **Git takes too long to describe the change.** A slow filesystem makes the Git diff outlast the usage ledger's time limit. In a fresh session, commit the tally checkout using [agent.md](agent.md#driving-it-with-vx). Set `REAL_GIT=$(command -v git)`, create `$S/slow-bin`, and write the following as executable `$S/slow-bin/git`.
+
+  ```sh
+  #!/bin/sh
+  case " $* " in
+    *" diff-index "*)
+      trap 'kill "$!" 2>/dev/null; exit 143' TERM
+      sleep 10 >/dev/null 2>&1 &
+      wait
+      exit 0 ;;
+  esac
+  exec "$REAL_GIT" "$@"
+  ```
+
+  Run `REAL_GIT="$REAL_GIT" PATH="$S/slow-bin:$PATH" "$S/vx" use-slow-git verilex run --fresh 'store-open'`, then `"$S/vx" use-slow-git-ledger verilex usage --json`. Safe result: the run finishes green without waiting ten seconds, and its usage entry has `revision` but no `diff_sha256`. Source: [the slow Git regression test](https://github.com/DereKk8/verilex/pull/252).
 - **A token count that overflows.** A caller bug passes a huge or negative count. Run `"$S/vx" use-big-1 verilex usage <G> --tokens 9223372036854775807` and the same for `<RD>` (`use-big-2`), then `"$S/vx" use-big-read verilex usage`, and `"$S/vx" use-neg verilex usage <G> --tokens -5`. Safe result: the totals read `tokens >=9223372036854775807` and stay readable, and the negative count is rejected as an argument error: the usage line, then `verilex usage: error: --tokens needs a nonnegative integer`, exit `2`. Source: the review of #40 (D-2), fixed in #40.
 - **A secret in the usage record.** See [verdicts.md](verdicts.md) **A product error message that echoes a token**: the usage entry keeps the word's `detail` whole.
 

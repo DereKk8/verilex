@@ -83,9 +83,9 @@ func unreadable(err error) (string, bool) {
 }
 
 // unreadEntry names, unless an entry already is, the entry the scan could not read.
-func (s *scanState) unreadEntry(name, failure string) {
-	if s.found.Unread == "" {
-		s.found.Unread, s.found.Failure = name, failure
+func (s *Scan) unreadEntry(name, failure string) {
+	if s.Unread == "" {
+		s.Unread, s.Failure = name, failure
 	}
 }
 
@@ -186,19 +186,19 @@ func (s *scanState) tree(dir *dirFD, isRoot bool) (err error) {
 			}
 			// Only the bare error: its path can hold a secret that name hides.
 			failure, _ := unreadable(unread(statErr))
-			s.unreadEntry(name, failure)
+			found.unreadEntry(name, failure)
 			continue
 		}
 		kind := uint32(est.Mode) & unix.S_IFMT
 		if isRoot && !soleRegular(est) && (origName == "stdout" || origName == "stderr" || origName == "exit") {
-			s.unreadEntry(name, "")
+			found.unreadEntry(name, "")
 			continue
 		}
 		if kind == unix.S_IFDIR {
 			sub, subOrigMode, subChmodded, openErr := openDirForScan(dir, origName, uint32(est.Mode)&0o7777)
 			if openErr != nil {
 				if failure, ok := unreadable(unread(openErr)); ok {
-					s.unreadEntry(name, failure)
+					found.unreadEntry(name, failure)
 					continue
 				}
 				return openErr
@@ -212,7 +212,7 @@ func (s *scanState) tree(dir *dirFD, isRoot bool) (err error) {
 			sub.close()
 			if scanErr != nil {
 				if failure, ok := unreadable(scanErr); ok {
-					s.unreadEntry(name, failure)
+					found.unreadEntry(name, failure)
 					continue
 				}
 				return scanErr
@@ -226,13 +226,14 @@ func (s *scanState) tree(dir *dirFD, isRoot bool) (err error) {
 		if large && found.Large == "" {
 			found.Large, found.Unchecked = name, patterns.unchecked()
 		}
-		if held && errors.Is(fileErr, fs.ErrPermission) {
+		var readErr unreadErr
+		if held && errors.Is(fileErr, fs.ErrPermission) && !errors.As(fileErr, &readErr) {
 			// Evidence another user owns, such as a container's root, cannot be rewritten: the
 			// leak is still named, so the run stays inconclusive.
 			continue
 		}
 		if failure, ok := unreadable(fileErr); ok {
-			s.unreadEntry(name, failure)
+			found.unreadEntry(name, failure)
 			continue
 		}
 		if fileErr != nil {
@@ -285,11 +286,13 @@ func openDirForScan(parent *dirFD, name string, origMode uint32) (*dirFD, uint32
 // any, and whether it was too large for the project patterns. A link stays a link unless its
 // target path or content holds a secret: then it becomes a file holding only the marker, because
 // the target lies outside what the word wrote and none of it is copied into the evidence. A link
-// verilex cannot follow holds nothing it could read, and a link to a directory is not followed:
-// its target lies outside the evidence and can be of any size. A link to a file that verilex
-// finds but cannot open or read is unread, as such a file in the evidence is. It calls redacting
-// before it changes an entry that held a secret. A file that changed on every scan (errChanged)
-// holds no secret it found, so it becomes the marker without a call, and is unread.
+// that leads nowhere holds nothing anyone could read, and a link to a directory is not followed:
+// its target lies outside the evidence and can be of any size. A link whose target verilex cannot
+// look up, open or read is unread, as such a file in the evidence is. An entry that fails on read
+// after a secret was found in it, by the scan or while its redacted copy is written, holds only
+// the marker and is unread too. It calls redacting before it changes an entry that held a secret.
+// A file that changed on every scan (errChanged) holds no secret it found, so it becomes the
+// marker without a call, and is unread.
 func scanEntry(dir *dirFD, name string, est unix.Stat_t, patterns secrets, redacting func() error) (held, large bool, err error) {
 	kind := uint32(est.Mode) & unix.S_IFMT
 	if kind == unix.S_IFLNK {
@@ -311,27 +314,32 @@ func scanEntry(dir *dirFD, name string, est unix.Stat_t, patterns secrets, redac
 		fd, err := openatRaw(dir.fd, name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 		if err != nil {
 			var tst unix.Stat_t
-			if fstatatRaw(dir.fd, name, &tst, 0) != nil || uint32(tst.Mode)&unix.S_IFMT != unix.S_IFREG {
+			statErr := fstatatRaw(dir.fd, name, &tst, 0)
+			if leadsNowhere(statErr) || statErr == nil && uint32(tst.Mode)&unix.S_IFMT != unix.S_IFREG {
 				return false, false, nil
 			}
 			return false, false, unread(&fs.PathError{Op: "open", Path: full, Err: err})
 		}
 		var tst unix.Stat_t
-		if fstatRaw(fd, &tst) != nil || uint32(tst.Mode)&unix.S_IFMT != unix.S_IFREG {
+		if err = fstatRaw(fd, &tst); err != nil {
+			_ = unix.Close(fd)
+			return false, false, unread(&fs.PathError{Op: "stat", Path: full, Err: err})
+		}
+		if uint32(tst.Mode)&unix.S_IFMT != unix.S_IFREG {
 			_ = unix.Close(fd)
 			return false, false, nil
 		}
 		_ = unix.SetNonblock(fd, false)
 		f := os.NewFile(uintptr(fd), full)
 		defer f.Close()
-		found, err := patterns.find(f, tst.Size)
-		if err != nil || !found.found() {
-			return false, found.large, unread(err)
+		found, readErr := patterns.find(f, tst.Size)
+		if !found.found() {
+			return false, found.large, unread(readErr)
 		}
 		if err = redacting(); err != nil {
 			return true, found.large, err
 		}
-		return true, found.large, dir.swapFile(name, []byte(redacted), 0o600)
+		return true, found.large, leaveMarker(dir, name, 0o600, readErr)
 	}
 	if kind != unix.S_IFREG {
 		return false, false, nil
@@ -342,35 +350,54 @@ func scanEntry(dir *dirFD, name string, est unix.Stat_t, patterns secrets, redac
 	}
 	defer f.Close()
 	mode := fs.FileMode(est.Mode & 0o777)
-	found, err := patterns.find(f, est.Size)
-	if errors.Is(err, errChanged) {
+	found, readErr := patterns.find(f, est.Size)
+	if errors.Is(readErr, errChanged) {
 		// A live writer kept changing the file while every scan of it read it, so no scan
 		// covered what it holds, which can be a secret only a later read would find: only the
 		// marker stays, and the entry is unread.
-		if swapErr := dir.swapFile(name, []byte(redacted), mode); swapErr != nil {
-			return false, found.large, swapErr
-		}
-		return false, found.large, unread(err)
+		return false, found.large, leaveMarker(dir, name, mode, readErr)
 	}
-	if err != nil || !found.found() {
-		return false, found.large, unread(err)
+	if !found.found() {
+		return false, found.large, unread(readErr)
 	}
 	if err = redacting(); err != nil {
 		return true, found.large, err
 	}
-	if found.whole {
-		return true, found.large, dir.swapFile(name, []byte(redacted), mode)
+	if found.whole || readErr != nil {
+		return true, found.large, leaveMarker(dir, name, mode, readErr)
 	}
-	if _, err = f.Seek(0, io.SeekStart); err != nil {
-		return true, found.large, unread(err)
-	}
-	err = dir.swapFileFrom(name, mode, func(w io.Writer) error { return writeRedacted(w, f, found) })
+	err = dir.swapFileFrom(name, mode, func(w io.Writer) error {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return unread(err)
+		}
+		return writeRedacted(w, f, found)
+	})
+	var copyErr unreadErr
 	if errors.Is(err, errChanged) {
 		// A live writer changed the file after the scan read it, so what it holds now was never
 		// scanned: only the marker stays.
-		err = dir.swapFile(name, []byte(redacted), mode)
+		err = leaveMarker(dir, name, mode, nil)
+	} else if errors.As(err, &copyErr) {
+		err = leaveMarker(dir, name, mode, copyErr.err)
 	}
 	return true, found.large, err
+}
+
+// leaveMarker replaces name inside dir with a file holding only the marker. The entry is unread
+// when readErr is set.
+func leaveMarker(dir *dirFD, name string, mode fs.FileMode, readErr error) error {
+	if err := dir.swapFile(name, []byte(redacted), mode); err != nil {
+		return err
+	}
+	return unread(readErr)
+}
+
+// leadsNowhere reports whether err, from looking up a link's target, means that no user can open a
+// file through the link: the target or a folder on its path is missing, a folder on its path is
+// not one, a name is too long, or the links on it form a loop. Any other error,
+// such as a folder verilex cannot search, can hide a file.
+func leadsNowhere(err error) bool {
+	return slices.Contains([]error{unix.ENOENT, unix.ENOTDIR, unix.ENAMETOOLONG, unix.ELOOP}, err)
 }
 
 // openRegularForScan opens a regular file inside dir without following a link. A file the word

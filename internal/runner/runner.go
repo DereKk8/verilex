@@ -516,11 +516,13 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 	// directory or any ancestor was swapped, stdout is not trusted as the word's report.
 	pathOK := evDir.verify() == nil
 	var written, stdout []byte
+	var stdoutErr error
 	if code != nil && pathOK && !refused {
-		// A link or a log the word closed is not its report; the scan below still runs, so a
-		// closed log is repaired, scanned and its siblings' secrets redacted.
-		if written, err = evDir.readFileNoFollow("stdout"); err != nil && !errors.Is(err, errLink) && !errors.Is(err, fs.ErrPermission) {
-			return WordRecord{}, err
+		// A link, or a log the word closed or removed, is not its report, and neither is one that
+		// fails on read; the scan below still runs, so a closed log is repaired, scanned and its
+		// siblings' secrets redacted.
+		if written, stdoutErr = evDir.readFileNoFollow("stdout"); stdoutErr != nil {
+			written = nil
 		}
 	}
 	judged := verdict.Judge(code, written, step.Word.Timeout)
@@ -531,23 +533,24 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 	if refused && found.Cause() == "" {
 		found.Unread = evName
 	}
+	if stdoutErr != nil && !errors.Is(stdoutErr, fs.ErrPermission) && !errors.Is(stdoutErr, fs.ErrNotExist) {
+		failure, _ := unreadable(unread(stdoutErr))
+		found.unreadEntry("stdout", failure)
+	}
 	if code != nil && len(written) > 0 {
 		if stdout, err = evDir.readFileNoFollow("stdout"); err != nil {
-			if errors.Is(err, errLink) {
-				if found.Unread == "" {
-					found.Unread = "stdout"
-				}
-			} else {
-				return WordRecord{}, err
+			failure, _ := unreadable(unread(err))
+			found.unreadEntry("stdout", failure)
+			// A secret that only a decoded value shows is then judged from the report as written.
+			if stdout = nil; !errors.Is(err, errLink) {
+				stdout = written
 			}
 		}
 	}
 	hidden, err := redactJudgment(&judged, stdout, evDir, r.patterns)
 	if err != nil {
 		if errors.Is(err, errLink) {
-			if found.Unread == "" {
-				found.Unread = "stdout"
-			}
+			found.unreadEntry("stdout", "")
 		} else {
 			return WordRecord{}, err
 		}

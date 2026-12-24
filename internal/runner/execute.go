@@ -40,10 +40,10 @@ func refusesRecord(err error) bool {
 	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS)
 }
 
-// errExitUnsaved means the disk had no room for the exit record of a step that ran, and it comes
-// with the step's exit code. Such a step can have filled the disk with a log that holds a secret, so
-// its evidence is still scanned.
-var errExitUnsaved = errors.New("no room for the exit record")
+// errExitUnsaved means verilex could not save the exit record of a step that ran, because the disk
+// had no room for it or the step gave its evidence directory to another user. It comes with the
+// step's exit code and the cause. The evidence can hold a secret, so it is still scanned.
+var errExitUnsaved = errors.New("exit record not saved")
 
 // executeIn runs a frame step or a word as executeOrRefuse does; a step whose records are refused
 // does not start and ends with exit 2, which makes it inconclusive.
@@ -62,7 +62,7 @@ func executeIn(argv []string, evDir *dirFD, env []string, timeout int, stdin str
 // word started is left (see stopLeftovers), so none can change the evidence after verilex reads
 // it. A frame step's children are left running, because launch and refresh start the instance.
 // When a process of the word does not stop, executeOrRefuse still records the exit and returns
-// errLeftover, and errExitUnsaved when the disk has no room for that record. It returns
+// errLeftover, and errExitUnsaved when it cannot save that record. It returns
 // errRecordRefused, without starting the step, when evDir or a record in it is refused.
 func executeOrRefuse(argv []string, evDir *dirFD, env []string, timeout int, stdin string, alone bool) (*int, error) {
 	// A nil writer connects the step to the null device; an *os.File connects it to that file.
@@ -171,24 +171,29 @@ func executeOrRefuse(argv []string, evDir *dirFD, env []string, timeout int, std
 	// A step may have made its evidence directory read-only: the record gets the owner's write
 	// and search back on the open handle for this write only, and the directory keeps its mode.
 	if err = evDir.withMode(0o300, func() error { return evDir.writeFileNoFollow("exit", []byte(text), 0600) }); err != nil {
-		// A step may have replaced exit with a link, or removed its evidence directory; leave it
-		// untouched so scan or the replaced-directory check reports it. errLink matches
-		// fs.ErrPermission.
-		if errors.Is(err, fs.ErrPermission) || (errors.Is(err, fs.ErrNotExist) && evDir.verify() != nil) {
+		// A step may have removed its evidence directory: the replaced-directory check reports it.
+		if errors.Is(err, fs.ErrNotExist) && evDir.verify() != nil {
 			return code, lingering
 		}
-		if noSpace(err) {
-			return code, errors.Join(errExitUnsaved, lingering)
+		// A link in place of exit stays untouched, and the scan names it. errLink matches
+		// fs.ErrPermission.
+		if errors.Is(err, fs.ErrPermission) || noSpace(err) {
+			return code, errors.Join(errExitUnsaved, err, lingering)
 		}
 		return nil, err
 	}
 	return code, lingering
 }
 
-// exitUnsaved names in found the exit record a full disk had no room for.
-func (s *Scan) exitUnsaved(err error) {
-	if errors.Is(err, errExitUnsaved) {
+// exitUnsaved names, when err is errExitUnsaved, what kept the exit record from being saved: exit
+// itself on a full disk, else the evidence directory evName, which refused it.
+func (s *Scan) exitUnsaved(err error, evName string) {
+	switch {
+	case !errors.Is(err, errExitUnsaved):
+	case noSpace(err):
 		s.unreadEntry("exit", unix.ENOSPC.Error())
+	default:
+		s.unreadEntry(evName, "")
 	}
 }
 

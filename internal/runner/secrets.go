@@ -25,10 +25,10 @@ import (
 // private key block runs to its END line, or to the end of the text when that line is missing. A
 // token starts where an identifier cannot go on: `\b` would miss one after `_` or a non-ASCII
 // letter, as in MY_ghp_... or éghp_..., and an encoded byte ends in a letter or digit: a URL
-// escape, once or more (%3D, %253D), a quoted-printable one (=3D), or a backslash escape (\n,
+// escape, once or more (%3D, %253D), a quoted-printable one (=3D, =3d), or a backslash escape (\n,
 // \x3d, \075, \u003c, \U0000003c). A URL escape encoded more than once is one `%` here, because
 // fill reads the '5' that ends each `%25` as another '%'.
-const tokenStart = `(?:(?<![A-Za-z0-9])|(?<=%[0-9A-Fa-f]{2})|(?<==[0-9A-F]{2})|(?<=\\(?:[abefnrtv]|[0-7]{1,3}|x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})))`
+const tokenStart = `(?:(?<![A-Za-z0-9])|(?<=%[0-9A-Fa-f]{2})|(?<==[0-9A-Fa-f]{2})|(?<=\\(?:[abefnrtv]|[0-7]{1,3}|x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})))`
 
 // builtinParts are the built-in patterns in the parts a scan needs to find them in a text of any
 // size, one window at a time. A match starts with head, which never spans more than guard runes.

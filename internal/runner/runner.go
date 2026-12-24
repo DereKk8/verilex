@@ -558,7 +558,7 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 	if err = redactReport(&judged, report, evDir, r.patterns, &found); err != nil {
 		return WordRecord{}, err
 	}
-	found.exitUnsaved(exitErr)
+	found.exitUnsaved(exitErr, evName)
 	if (!pathOK || evDir.verify() != nil) && found.Unread == "" {
 		found.Unread = evName
 	}
@@ -607,7 +607,7 @@ func (r *Run) runFrame(step, label string) (Frame, *dirFD, error) {
 		evDir.close()
 		return f, nil, err
 	}
-	f.exitUnsaved(exitErr)
+	f.exitUnsaved(exitErr, evName)
 	if evDir.verify() != nil && f.Unread == "" {
 		f.Unread = evName
 	}
@@ -825,7 +825,7 @@ func cleanupIn(project dictionary.Project, record *Record, runDir *dirFD, stepID
 		if evDir.verify() != nil && f.Unread == "" {
 			f.Unread = evName
 		}
-		f.exitUnsaved(exitErr)
+		f.exitUnsaved(exitErr, evName)
 	}
 	if held := heldCause(record, record.Run, "cleanup"); f.Cause() == "" {
 		f.Scan = held

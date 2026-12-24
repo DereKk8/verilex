@@ -35,7 +35,8 @@ key's line, or as a `- item` of a block list added with its key, with no unchang
 built from joined line strings (Go `strings.Join`, Python `'\n'.join`), a concatenated string line that starts
 with `+`, or a part of a Go raw string; [#222](https://github.com/DereKk8/verilex/issues/222) tracks widening
 the rules. A merge of more than two parents is
-refused, and a git error or a killed git fails the step. A test that needs a made-up secret builds it at run time from parts, with `fakeSecret` in
+refused. The step also fails, and says that no commit or only part of the branch was scanned, when the gitleaks
+install, gitleaks or git fails, or when a shallow clone cuts the branch's history. A test that needs a made-up secret builds it at run time from parts, with `fakeSecret` in
 `tests/`, so no commit holds it whole. The step ignores `gitleaks:allow` comments and refuses a
 `.gitleaksignore`: an exception goes in `.gitleaks.toml`, with the reason its match is no secret.
 Its `secrets-check` step (`scripts/secrets-check`) runs the scan on scratch repositories: each made-up secret

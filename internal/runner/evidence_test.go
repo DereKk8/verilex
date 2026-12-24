@@ -424,3 +424,28 @@ func TestAFileALiveWriterKeepsRewritingKeepsNoSecret(t *testing.T) {
 		})
 	}
 }
+
+// A step's evidence folder that fails to list, here because it is gone, is named as unread, and the
+// scan reports no error, so a cleanup goes on (issue #300, R1).
+func TestAnEvidenceFolderThatFailsToListIsUnread(t *testing.T) {
+	p, err := patterns(dictionary.Project{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "frame-launch")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d, err := openDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	found, err := scanDir(d, p, nil)
+	if want := (Scan{Unread: "frame-launch", Failure: syscall.ENOENT.Error()}); err != nil || found != want {
+		t.Fatalf("got %+v %v, want %+v", found, err, want)
+	}
+}

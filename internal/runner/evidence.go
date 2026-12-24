@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,8 +20,8 @@ import (
 type Scan struct {
 	// Leak is the first entry that held a secret.
 	Leak string `json:"leak,omitempty"`
-	// Unread is the first entry verilex could not read, such as a file another user owns, and
-	// Failure is why, when that was not a permission error.
+	// Unread is the first entry verilex could not read, such as a file another user owns, or could
+	// not search in time, and Failure is why, when that was not a permission error.
 	Unread  string `json:"unread,omitempty"`
 	Failure string `json:"failure,omitempty"`
 	// Large is the first file too large for the project secret patterns, which Unchecked names.
@@ -48,10 +49,22 @@ func (s Scan) Cause() string {
 	return ""
 }
 
+// withLeak is s, or, when s has a cause that is no leak, s with the first leak earlier scans of the
+// same step found: a redacted secret is not found again, and its name must not be lost.
+func (s Scan) withLeak(earlier ...Scan) Scan {
+	if s.Cause() == "" {
+		return s
+	}
+	for _, e := range earlier {
+		s.Leak = cmp.Or(s.Leak, e.Leak)
+	}
+	return s
+}
+
 // unreadErr is an evidence entry refusing to be opened, listed, sought or read. The scan names
 // such an entry and goes on to every other one, because it cannot show the entry holds no secret,
-// and a later entry may hold one. An error on anything else, such as the redacted copy the scan
-// writes or a hold, still stops the scan.
+// and a later entry may hold one. An entry a project pattern did not finish on is one too. An error on
+// anything else, such as the redacted copy the scan writes or a hold, still stops the scan.
 type unreadErr struct{ err error }
 
 func (e unreadErr) Error() string { return e.err.Error() }
@@ -95,7 +108,8 @@ func (s *Scan) unreadEntry(name, failure string) {
 // the path cannot steer it outside. A link in place of verilex's own top-level records (stdout,
 // stderr, exit) is refused and marked unreadable. A directory the word left closed is opened via
 // its handle for the scan and restored before returning; an entry verilex cannot open even so is
-// named and skipped, and the rest is still scanned.
+// named and skipped, and the rest is still scanned. When dir itself fails to list, it is the named
+// entry, and what verilex could list of it, and its own records, are still scanned.
 // A file over projectCap is named and not scanned for the project patterns.
 // When hold is set, scanDir calls it once with the leak found, before the first redaction: a
 // caller that must not lose the leak saves it there, because a redacted secret is no longer found.
@@ -108,6 +122,10 @@ func scanDir(dir *dirFD, patterns secrets, hold func(Scan) error) (found Scan, e
 	}()
 	s := &scanState{patterns: patterns, hold: hold}
 	err = s.tree(dir, true)
+	if failure, ok := unreadable(err); ok {
+		s.found.unreadEntry(filepath.Base(dir.path), failure)
+		err = nil
+	}
 	return s.found, err
 }
 
@@ -150,7 +168,7 @@ func (s *scanState) tree(dir *dirFD, isRoot bool) (err error) {
 	origMode := uint32(st.Mode) & 0o7777
 	if origMode&0o500 != 0o500 {
 		if err = dir.fchmod(origMode | 0o500); err != nil {
-			return err
+			return unread(err)
 		}
 		defer func() {
 			if restoreErr := dir.fchmod(origMode); err == nil {
@@ -158,26 +176,38 @@ func (s *scanState) tree(dir *dirFD, isRoot bool) (err error) {
 			}
 		}()
 	}
-	entries, err := dir.readDir()
-	if err != nil {
-		return unread(err)
+	entries, listErr := dir.readDir()
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Name()
 	}
-	renames := []string{}
-	for _, entry := range entries {
-		origName := entry.Name()
-		name := origName
-		clean, redactErr := redact([]byte(name), patterns)
-		if redactErr != nil {
-			return redactErr
+	if listErr != nil && isRoot {
+		// verilex knows its own records without the list.
+		for _, record := range ownRecords {
+			if !slices.Contains(names, record) {
+				names = append(names, record)
+			}
 		}
+	}
+	type rename struct{ from, to string }
+	renames := []rename{}
+	for _, origName := range names {
+		name := origName
+		clean, slow := redact([]byte(name), patterns)
 		if clean != nil {
 			if name = string(clean); len(name) > nameMax {
 				name = redacted
 			}
-			renames = append(renames, origName)
-			if found.Leak == "" {
-				found.Leak = name
-			}
+			renames = append(renames, rename{origName, name})
+		}
+		if slow != nil {
+			// What the pattern did not check may be a secret, so no cause quotes the name.
+			name = redacted
+			failure, _ := unreadable(slow)
+			found.unreadEntry(name, failure)
+		}
+		if clean != nil && found.Leak == "" {
+			found.Leak = name
 		}
 		est, statErr := dir.lstat(origName)
 		if statErr != nil {
@@ -190,7 +220,7 @@ func (s *scanState) tree(dir *dirFD, isRoot bool) (err error) {
 			continue
 		}
 		kind := uint32(est.Mode) & unix.S_IFMT
-		if isRoot && !soleRegular(est) && (origName == "stdout" || origName == "stderr" || origName == "exit") {
+		if isRoot && !soleRegular(est) && slices.Contains(ownRecords, origName) {
 			found.unreadEntry(name, "")
 			continue
 		}
@@ -246,20 +276,20 @@ func (s *scanState) tree(dir *dirFD, isRoot bool) (err error) {
 		}
 	}
 	// Rename secret-named entries inside dir after scanning its children, in reverse order.
-	for _, origName := range slices.Backward(renames) {
-		cleanName, redactErr := redact([]byte(origName), patterns)
-		if redactErr != nil {
-			return redactErr
-		}
-		if renameErr := renameInDir(dir, origName, string(cleanName)); errors.Is(renameErr, fs.ErrPermission) {
-			// A name in a directory another user owns cannot change: the leak is still named.
+	for _, r := range slices.Backward(renames) {
+		if renameErr := renameInDir(dir, r.from, r.to); errors.Is(renameErr, fs.ErrPermission) || noSpace(renameErr) {
+			// A name in a directory another user owns, or one a full disk cannot grow, cannot
+			// change: the leak is still named.
 			continue
 		} else if renameErr != nil {
 			return renameErr
 		}
 	}
-	return nil
+	return unread(listErr)
 }
+
+// ownRecords are the files verilex itself writes in a step's evidence folder.
+var ownRecords = []string{"stdout", "stderr", "exit"}
 
 // openDirForScan opens a child directory with O_DIRECTORY|O_NOFOLLOW. When the word left it
 // without owner read+exec bits (0o500), it temporarily adds those bits without following links
@@ -290,26 +320,27 @@ func openDirForScan(parent *dirFD, name string, origMode uint32) (*dirFD, uint32
 // its target lies outside the evidence and can be of any size. A link whose target verilex cannot
 // look up, open or read is unread, as such a file in the evidence is. An entry that fails on read
 // after a secret was found in it, by the scan or while its redacted copy is written, holds only
-// the marker and is unread too. It calls redacting before it changes an entry that held a secret.
+// the marker and is unread too, and one whose redacted copy the disk has no room for holds only the
+// marker. An entry a project pattern did not finish on is unread, and keeps its bytes but for the
+// secrets the other patterns found. It calls redacting before it changes an entry that held a secret.
 // A file that changed on every scan (errChanged) holds no secret it found, so it becomes the
 // marker without a call, and is unread.
 func scanEntry(dir *dirFD, name string, est unix.Stat_t, patterns secrets, redacting func() error) (held, large bool, err error) {
 	kind := uint32(est.Mode) & unix.S_IFMT
 	if kind == unix.S_IFLNK {
-		target, err := dir.readlink(name)
-		if err != nil {
-			return false, false, unread(err)
+		target, linkErr := dir.readlink(name)
+		if linkErr != nil {
+			return false, false, unread(linkErr)
 		}
-		named, err := redact([]byte(target), patterns)
-		if err != nil {
-			return false, false, err
-		}
+		named, slow := redact([]byte(target), patterns)
 		if named != nil {
 			if err = redacting(); err != nil {
 				return true, false, err
 			}
-			return true, false, dir.swapFile(name, []byte(redacted), 0o600)
+			return true, false, leaveMarker(dir, name, 0o600, nil)
 		}
+		// The link's content is still scanned when a pattern did not finish on its target path.
+		defer func() { err = cmp.Or(err, slow) }()
 		full := filepath.Join(dir.path, name)
 		fd, err := openatRaw(dir.fd, name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 		if err != nil {
@@ -334,7 +365,7 @@ func scanEntry(dir *dirFD, name string, est unix.Stat_t, patterns secrets, redac
 		defer f.Close()
 		found, readErr := patterns.find(f, tst.Size)
 		if !found.found() {
-			return false, found.large, unread(readErr)
+			return false, found.large, unread(cmp.Or(readErr, found.slow))
 		}
 		if err = redacting(); err != nil {
 			return true, found.large, err
@@ -358,7 +389,7 @@ func scanEntry(dir *dirFD, name string, est unix.Stat_t, patterns secrets, redac
 		return false, found.large, leaveMarker(dir, name, mode, readErr)
 	}
 	if !found.found() {
-		return false, found.large, unread(readErr)
+		return false, found.large, unread(cmp.Or(readErr, found.slow))
 	}
 	if err = redacting(); err != nil {
 		return true, found.large, err
@@ -379,17 +410,36 @@ func scanEntry(dir *dirFD, name string, est unix.Stat_t, patterns secrets, redac
 		err = leaveMarker(dir, name, mode, nil)
 	} else if errors.As(err, &copyErr) {
 		err = leaveMarker(dir, name, mode, copyErr.err)
+	} else if noSpace(err) {
+		// The disk has no room for the copy.
+		err = leaveMarker(dir, name, mode, nil)
+	} else if err == nil {
+		err = unread(found.slow)
 	}
 	return true, found.large, err
 }
 
 // leaveMarker replaces name inside dir with a file holding only the marker. The entry is unread
-// when readErr is set.
+// when readErr is set. On a disk with no room for even the marker, the entry's own bytes, which the
+// marker replaces anyway, make room for it, and an entry that cannot make room is removed.
 func leaveMarker(dir *dirFD, name string, mode fs.FileMode, readErr error) error {
-	if err := dir.swapFile(name, []byte(redacted), mode); err != nil {
+	err := dir.swapFile(name, []byte(redacted), mode)
+	if noSpace(err) {
+		dir.empty(name)
+		err = dir.swapFile(name, []byte(redacted), mode)
+	}
+	if noSpace(err) {
+		err = dir.unlink(name)
+	}
+	if err != nil {
 		return err
 	}
 	return unread(readErr)
+}
+
+// noSpace reports whether err is a write the disk, a quota or a file size limit has no room for.
+func noSpace(err error) bool {
+	return errors.Is(err, unix.ENOSPC) || errors.Is(err, unix.EDQUOT) || errors.Is(err, unix.EFBIG)
 }
 
 // leadsNowhere reports whether err, from looking up a link's target, means that no user can open a
@@ -445,34 +495,65 @@ func renameInDir(dir *dirFD, origName, name string) error {
 	return dir.rename(origName, target)
 }
 
-// redactJudgment redacts the values a word reported, judged from stdout as written, and replaces
-// the whole of stdout, redacted by the scan, when decoding it still shows a secret, as with a
-// project pattern anchored to a whole value, whose place in the file is unknown. It reports
-// whether that happened.
-func redactJudgment(j *verdict.Judgment, stdout []byte, evDir *dirFD, patterns secrets) (bool, error) {
-	// Every field counts, not only those verilex records: a secret in any of them stays in stdout.
-	var report any
-	_ = json.Unmarshal(stdout, &report)
-	_, found, err := redactValue(report, patterns)
+// readReport reads a step's stdout after the scan, which also reads a log the step closed. When a
+// read fails, it returns the bytes read before it with the error.
+func readReport(evDir *dirFD) ([]byte, error) {
+	st, err := evDir.lstat("stdout")
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	for _, value := range []*any{&j.Reason, &j.Observation, &j.Detail} {
-		clean, _, err := redactValue(*value, patterns)
-		if err != nil {
-			return false, err
-		}
-		*value = clean
+	mode := uint32(st.Mode) & 0o7777
+	if !soleRegular(st) {
+		// Another name of the file can lie outside the evidence, so its mode stays as it is.
+		mode |= 0o400
 	}
-	if !found {
-		return false, nil
+	f, err := openRegularForScan(evDir, "stdout", mode)
+	if err != nil {
+		return nil, err
 	}
-	return true, replaceWholeIn(evDir, "stdout")
+	defer f.Close()
+	return io.ReadAll(f)
 }
 
-// redactError returns err with every secret in its text replaced.
+// redactReport redacts the values a word reported, judged from stdout as written, and replaces the
+// whole of stdout, redacted by the scan, when decoding report still shows a secret, as with a project
+// pattern anchored to a whole value, whose place in the file is unknown. It names in found such a
+// secret, a stdout that is no longer there to replace, and a pattern that did not finish.
+func redactReport(j *verdict.Judgment, report []byte, evDir *dirFD, patterns secrets, found *Scan) error {
+	// Every field counts, not only those verilex records: a secret in any of them stays in stdout.
+	var decoded any
+	_ = json.Unmarshal(report, &decoded)
+	_, hidden, slow := redactValue(decoded, patterns)
+	for _, value := range []*any{&j.Reason, &j.Observation, &j.Detail} {
+		clean, _, valueSlow := redactValue(*value, patterns)
+		*value, slow = clean, cmp.Or(slow, valueSlow)
+	}
+	if failure, ok := unreadable(slow); ok {
+		found.unreadEntry("stdout", failure)
+	}
+	if !hidden {
+		return nil
+	}
+	if found.Leak == "" {
+		found.Leak = "stdout"
+	}
+	err := replaceWholeIn(evDir, "stdout")
+	if errors.Is(err, errLink) || errors.Is(err, fs.ErrNotExist) {
+		failure, _ := unreadable(unread(err))
+		found.unreadEntry("stdout", failure)
+		return nil
+	}
+	return err
+}
+
+// redactError returns err with every secret in its text replaced, or only the marker when a pattern
+// did not finish on it.
 func redactError(err error, patterns secrets) error {
-	if clean, redactErr := redact([]byte(err.Error()), patterns); redactErr == nil && clean != nil {
+	clean, slow := redact([]byte(err.Error()), patterns)
+	if slow != nil {
+		return errors.New(redacted)
+	}
+	if clean != nil {
 		return errors.New(string(clean))
 	}
 	return err
@@ -487,53 +568,49 @@ func replaceWholeIn(dir *dirFD, name string) error {
 	if uint32(st.Mode)&unix.S_IFMT != unix.S_IFREG {
 		return &fs.PathError{Op: "open", Path: filepath.Join(dir.path, name), Err: errLink}
 	}
-	return dir.swapFile(name, []byte(redacted), fs.FileMode(st.Mode&0o777))
+	return leaveMarker(dir, name, fs.FileMode(st.Mode&0o777), nil)
 }
 
 // redactValue returns a decoded JSON value with every pattern match in its strings and keys
-// replaced, and whether anything matched.
-func redactValue(v any, patterns secrets) (any, bool, error) {
+// replaced, and whether anything matched. A string a pattern did not finish on is replaced whole, and
+// the error names the first such pattern.
+func redactValue(v any, patterns secrets) (clean any, found bool, slow error) {
+	inner := func(v any) any {
+		clean, innerFound, innerSlow := redactValue(v, patterns)
+		found, slow = found || innerFound, cmp.Or(slow, innerSlow)
+		return clean
+	}
 	switch v := v.(type) {
 	case string:
-		clean, err := redact([]byte(v), patterns)
-		if err != nil || clean == nil {
-			return v, false, err
+		clean, slow := redact([]byte(v), patterns)
+		if slow != nil {
+			return redacted, clean != nil, slow
 		}
-		return string(clean), true, nil
+		if clean != nil {
+			return string(clean), true, nil
+		}
 	case []any:
-		result, found := make([]any, len(v)), false
+		result := make([]any, len(v))
 		for i, item := range v {
-			clean, hit, err := redactValue(item, patterns)
-			if err != nil {
-				return v, false, err
-			}
-			result[i], found = clean, found || hit
+			result[i] = inner(item)
 		}
-		return result, found, nil
+		return result, found, slow
 	case map[string]any:
-		result, found := make(map[string]any, len(v)), false
+		result := make(map[string]any, len(v))
 		// Sorted keys number alike keys the same way on every run.
 		for _, key := range slices.Sorted(maps.Keys(v)) {
-			item := v[key]
-			cleanKey, keyHit, err := redactValue(key, patterns)
-			if err != nil {
-				return v, false, err
-			}
-			clean, hit, err := redactValue(item, patterns)
-			if err != nil {
-				return v, false, err
-			}
+			cleanKey := inner(key).(string)
 			// Keys that redact alike keep every value under a numbered name.
-			name := cleanKey.(string)
+			name := cleanKey
 			for n := 2; ; n++ {
 				if _, taken := result[name]; !taken {
 					break
 				}
 				name = fmt.Sprintf("%s-%d", cleanKey, n)
 			}
-			result[name], found = clean, found || keyHit || hit
+			result[name] = inner(v[key])
 		}
-		return result, found, nil
+		return result, found, slow
 	}
 	return v, false, nil
 }

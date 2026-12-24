@@ -8,10 +8,10 @@ import (
 	"testing"
 )
 
-// Rule: when the filesystem that holds frame-cleanup turns read-only after cleanup checked it, as
-// the kernel does after an I/O error, cleanup still tears the instance down; the run stays kept,
-// with the read-only cause, because its record cannot be saved there. Issue #243 (S2).
-func TestReadOnlyStateStillTearsDown(t *testing.T) {
+// ownMounts skips the test unless a command can mount in a namespace of its own. The Linux CI runner
+// is set up for it, so there a failed probe fails the test.
+func ownMounts(t *testing.T) {
+	t.Helper()
 	mapRootUser(t)
 	if err := exec.Command("unshare", "--map-root-user", "--mount", "true").Run(); err != nil {
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
@@ -19,6 +19,13 @@ func TestReadOnlyStateStillTearsDown(t *testing.T) {
 		}
 		t.Skipf("unshare --mount unavailable here (%v)", err)
 	}
+}
+
+// Rule: when the filesystem that holds frame-cleanup turns read-only after cleanup checked it, as
+// the kernel does after an I/O error, cleanup still tears the instance down; the run stays kept,
+// with the read-only cause, because its record cannot be saved there. Issue #243 (S2).
+func TestReadOnlyStateStillTearsDown(t *testing.T) {
+	ownMounts(t)
 	root := product(t)
 	admitted(t, root, "store-open")
 	kept := keptRecord(t, verilex(t, root, nil, "run", "--json", "--keep", "store-open"))

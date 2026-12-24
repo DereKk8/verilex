@@ -452,7 +452,8 @@ func (d *dirFD) withMode(bits uint32, change func() error) error {
 	return err
 }
 
-// readDir lists the entries in d sorted by name without disturbing d.fd's offset.
+// readDir lists the entries in d sorted by name without disturbing d.fd's offset. When the listing
+// fails part way, it returns the entries read before the error with it.
 func (d *dirFD) readDir() ([]fs.DirEntry, error) {
 	dup, err := openatRaw(d.fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -461,13 +462,10 @@ func (d *dirFD) readDir() ([]fs.DirEntry, error) {
 	f := os.NewFile(uintptr(dup), d.path)
 	defer f.Close()
 	entries, err := f.ReadDir(-1)
-	if err != nil {
-		return nil, err
-	}
 	slices.SortFunc(entries, func(a, b fs.DirEntry) int {
 		return strings.Compare(a.Name(), b.Name())
 	})
-	return entries, nil
+	return entries, err
 }
 
 func (d *dirFD) readlink(name string) (string, error) {
@@ -563,6 +561,34 @@ func (d *dirFD) readFileNoFollow(name string) ([]byte, error) {
 	}
 	defer f.Close()
 	return io.ReadAll(f)
+}
+
+// empty truncates name inside d, a regular file with no other name, to give its bytes back to a full
+// disk. It leaves any other entry, and one it cannot open, as it is.
+func (d *dirFD) empty(name string) {
+	f, err := d.openFileNoFollow(name, unix.O_WRONLY, 0)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	var st unix.Stat_t
+	if fstatRaw(int(f.Fd()), &st) == nil && soleRegular(st) {
+		_ = f.Truncate(0)
+	}
+}
+
+// unlink removes name, which is no directory, from d.
+func (d *dirFD) unlink(name string) error {
+	full := filepath.Join(d.path, name)
+	if !validName(name) {
+		return &fs.PathError{Op: "unlink", Path: full, Err: errLink}
+	}
+	return d.withMode(0o300, func() error {
+		if err := unlinkatRaw(d.fd, name, 0); err != nil && err != unix.ENOENT {
+			return &fs.PathError{Op: "unlink", Path: full, Err: err}
+		}
+		return nil
+	})
 }
 
 // swapFile atomically replaces name inside d with a regular file holding data and mode. Renameat

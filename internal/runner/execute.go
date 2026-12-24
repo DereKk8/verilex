@@ -40,6 +40,11 @@ func refusesRecord(err error) bool {
 	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS)
 }
 
+// errExitUnsaved means the disk had no room for the exit record of a step that ran, and it comes
+// with the step's exit code. Such a step can have filled the disk with a log that holds a secret, so
+// its evidence is still scanned.
+var errExitUnsaved = errors.New("no room for the exit record")
+
 // executeIn runs a frame step or a word as executeOrRefuse does; a step whose records are refused
 // does not start and ends with exit 2, which makes it inconclusive.
 func executeIn(argv []string, evDir *dirFD, env []string, timeout int, stdin string, alone bool) (*int, error) {
@@ -57,8 +62,8 @@ func executeIn(argv []string, evDir *dirFD, env []string, timeout int, stdin str
 // word started is left (see stopLeftovers), so none can change the evidence after verilex reads
 // it. A frame step's children are left running, because launch and refresh start the instance.
 // When a process of the word does not stop, executeOrRefuse still records the exit and returns
-// errLeftover. It returns errRecordRefused, without starting the step, when evDir or a record in
-// it is refused.
+// errLeftover, and errExitUnsaved when the disk has no room for that record. It returns
+// errRecordRefused, without starting the step, when evDir or a record in it is refused.
 func executeOrRefuse(argv []string, evDir *dirFD, env []string, timeout int, stdin string, alone bool) (*int, error) {
 	// A nil writer connects the step to the null device; an *os.File connects it to that file.
 	var stdoutWriter, stderrWriter io.Writer
@@ -172,9 +177,19 @@ func executeOrRefuse(argv []string, evDir *dirFD, env []string, timeout int, std
 		if errors.Is(err, fs.ErrPermission) || (errors.Is(err, fs.ErrNotExist) && evDir.verify() != nil) {
 			return code, lingering
 		}
+		if noSpace(err) {
+			return code, errors.Join(errExitUnsaved, lingering)
+		}
 		return nil, err
 	}
 	return code, lingering
+}
+
+// exitUnsaved names in found the exit record a full disk had no room for.
+func (s *Scan) exitUnsaved(err error) {
+	if errors.Is(err, errExitUnsaved) {
+		s.unreadEntry("exit", unix.ENOSPC.Error())
+	}
 }
 
 // errBusy means another verilex process holds a run's lock.

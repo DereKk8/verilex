@@ -302,6 +302,38 @@ func TestRedactionKeepsOnlyTheBytesTheScanRead(t *testing.T) {
 	}
 }
 
+// A scan's findings, which run.json and the usage ledger save, never hold the secret in the name of an
+// entry whose stat fails. The scan's hold plays the live process that closes the folder after the
+// scan listed it (ZT S8 of the review at 2bb5f4f).
+func TestAFindingNeverHoldsTheSecretInAnUnreachableName(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root searches a closed folder")
+	}
+	token := "ghp_" + strings.Repeat("A", 36)
+	p, err := patterns(dictionary.Project{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	closed := filepath.Join(dir, "d")
+	if err := os.Mkdir(closed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a.log", token + ".log"} {
+		if err := os.WriteFile(filepath.Join(closed, name), []byte(token+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer os.Chmod(closed, 0o700)
+	found, err := scanPath(t, dir, p, func(Scan) error { return os.Chmod(closed, 0o600) })
+	if err != nil || found.Leak != "a.log" || found.Unread != "[redacted].log" {
+		t.Fatalf("got %+v %v, want the closed entry unread by its redacted name", found, err)
+	}
+	if saved := fmt.Sprintf("%+v", found); strings.Contains(saved, token) {
+		t.Fatalf("the scan's findings hold the token: %s", saved)
+	}
+}
+
 // liveWriterEnv names the file a child process of TestAFileALiveWriterKeepsRewritingKeepsNoSecret
 // keeps rewriting.
 const liveWriterEnv = "VERILEX_TEST_LIVE_WRITER"

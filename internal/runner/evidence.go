@@ -184,7 +184,9 @@ func (s *scanState) tree(dir *dirFD, isRoot bool) (err error) {
 			if errors.Is(statErr, fs.ErrNotExist) {
 				continue
 			}
-			s.unreadEntry(name, statErr.Error())
+			// Only the bare error: its path can hold a secret that name hides.
+			failure, _ := unreadable(unread(statErr))
+			s.unreadEntry(name, failure)
 			continue
 		}
 		kind := uint32(est.Mode) & unix.S_IFMT

@@ -79,6 +79,16 @@ EOF
   ```
 
   Run `"$S/vx" agent-suggest-text verilex-agent $A --home "$S/agent-suggest-home" --brain "$S/brain-suggest" --intent 'prove the store opens' --suggest --text --keep-work`. Expect exit `0` and one line, `green; run <RUN>`. Run `"$S/vx" agent-suggest-prompt cat "<R>/brain/home/prompt"` and `"$S/vx" agent-suggest-record cat "$S/agent-suggest-home/tally/runs/<RUN>/run.json"`. The prompt has `floor: store-opened` and `suggestion: item-added`. The record is green for `store-opened` and has no result for `item-added`.
+- **Text verdict with a coverage gap.** `--text` also names each changed path that no word covers. Write the following as executable `$S/brain-all`.
+
+  ```sh
+  #!/bin/sh
+  set --
+  for path in $(sed -n 's/^changed: //p' "$VERILEX_AGENT_PROMPT"); do set -- "$@" --changed "$path"; done
+  verilex run --claim store-opened --claim item-added --claim item-listed "$@"
+  ```
+
+  Commit a file that no word depends on: `mkdir "$S/tally/lib"`, `echo plain > "$S/tally/lib/mode"`, `"$S/vx" agent-gap-add git add lib/mode` and `"$S/vx" agent-gap-commit git -c user.name=v -c user.email=v@example.com commit -qm lib`. Change it and the product: `echo changed > "$S/tally/lib/mode"` and `printf '# changed\n' >> "$S/tally/bin/tally"`. Run `"$S/vx" agent-gap-text verilex-agent $A --home "$S/agent-gap-home" --brain "$S/brain-all" --intent 'prove the store opens' --diff HEAD --text`. Expect exit `0` and exactly two lines, `green; run <RUN>; 1 change no word covers` and `  unmapped  lib/mode`. `"$S/vx" agent-gap-record python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["verdict"], r["warning"], r["unmapped"])' "$S/agent-gap-home/tally/runs/<RUN>/run.json"` prints `green 1 change no word covers ['lib/mode']`. Undo the commit and both changes before the next step: `"$S/vx" agent-gap-undo git reset -q --hard HEAD~1`.
 - **Skill.** Run `"$S/vx" agent-skill cat "<R>/brain/home/prompt"`. The file contains `SKILL-MARKER`, `intent: prove a stored apple is listed`, the floor lines `floor: item-listed` and `floor: item-added`, `It adds --no-chain to every verilex run and plan` and `The first case that applies decides:` with the six numbered cases of the verdict rule (`docs/verdict-rule.md`) and, last, a `# Task` section that tells the brain to prove the intent now.
 - **A diff.** Change one file every claim depends on: `printf '# changed\n' >> "$S/tally/bin/tally"`. Then `"$S/vx" agent-git-diff git diff --name-only` prints `bin/tally`.
 - **Default intent.** Write a brain that only copies the prompt, `cat > "$S/brain-intent" << 'EOF'` then the two lines `#!/bin/sh` and `cp "$VERILEX_AGENT_PROMPT" "$HOME/prompt"`, and `chmod +x "$S/brain-intent"`. Run `"$S/vx" agent-default verilex-agent $A --home "$S/agent-default-home" --brain "$S/brain-intent" --diff HEAD --keep-work`. Exit `2`, stderr `verilex-agent: inconclusive: the brain made no verilex run, so there is no verdict`, empty stdout. Run `"$S/vx" agent-default-prompt cat "<R>/brain/home/prompt"`. It contains `intent: prove nothing this change touched broke`, `diff: HEAD` and `changed: bin/tally`.

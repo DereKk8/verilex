@@ -44,24 +44,40 @@ members() {
       for (p in in_job) print p
     }' | sort -n
 }
+# alive <pid...>: those of the processes that still run.
+alive() {
+  # shellcheck disable=SC2009
+  ps -Ao pid=,stat= | awk -v pids="$*" '
+    BEGIN { n = split(pids, list, " "); for (i = 1; i <= n; i++) wanted[list[i]] }
+    ($1 in wanted) && $2 !~ /^Z/ { print $1 }'
+}
 # stop_job <pgid>: kill every process of the job and return when they are gone, so none still writes.
+# It fails, and says why, when it cannot prove that.
 stop_job() {
-  local seen="" now pid live
+  local seen="" now pid live failed=0
   # Freeze first: a frozen process starts no other, and its children keep their parent, so the list is whole.
-  while now="$(members "$1")"; [ "$now" != "$seen" ]; do
+  while :; do
+    # ps catches TERM and HUP even when this script ignores them, so a second signal can end it: list again.
+    if ! now="$(members "$1" 2>/dev/null)"; then
+      failed=$((failed + 1))
+      [ "$failed" -ge 100 ] || continue
+      echo "stop_job: ps fails, so the processes of this run cannot be listed and some may still run; ps says:" >&2
+      ps -Ao pid= >/dev/null || :
+      for pid in "-$1" $seen; do kill -KILL -- "$pid" 2>/dev/null || :; done
+      return 1
+    fi
+    [ "$now" != "$seen" ] || break
     for pid in $now; do kill -STOP "$pid" 2>/dev/null || :; done
     seen="$now"
   done
   for pid in $now; do kill -KILL "$pid" 2>/dev/null || :; done
   for _ in {1..100}; do
-    live=""
-    for pid in $now; do
-      case "$(ps -o stat= -p "$pid" 2>/dev/null)" in ''|Z*) ;; *) live=1; break ;; esac
-    done
-    [ -n "$live" ] || return 0
+    # shellcheck disable=SC2086
+    if live="$(alive $now 2>/dev/null)" && [ -z "$live" ]; then return 0; fi
     sleep 0.1
   done
-  echo "stop_job: a killed process is still alive" >&2
+  echo "stop_job: cannot confirm that every killed process is gone" >&2
+  return 1
 }
 vuln() (
   # govulncheck cannot map a distro-suffixed `go version` (go1.27.2-X:nodwarf5) and then reports no
@@ -187,10 +203,13 @@ canary() {
   # The canary runs as a job in its own process group, so a signal to this script's group, as a cancelled
   # CI job sends, leaves the process tree whole for stop_job. This is not a subshell: the script itself
   # catches the signal and exits only after the state is gone.
-  canary_state="$(mktemp -d)" canary_live=1
+  # The template keeps the state in TMPDIR on macOS too, where a bare mktemp -d can choose another folder.
+  local tmp="${TMPDIR:-/tmp}"
+  canary_state="$(mktemp -d "${tmp%/}/tmp.XXXXXXXXXX")" canary_live=1
   trap 'canary_cleanup' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
+  trap 'canary_cancel 129' HUP
+  trap 'canary_cancel 130' INT
+  trap 'canary_cancel 143' TERM
   set -m
   canary_job "$canary_state" "$main" </dev/null &
   set +m
@@ -198,12 +217,22 @@ canary() {
   wait "$!" || code=$?
   canary_live=""
   canary_cleanup
-  trap - EXIT INT TERM
+  trap - EXIT HUP INT TERM
   return "$code"
 }
+# A second signal must not cut the removal short, so signals are ignored before the EXIT trap starts:
+# a closed terminal sends two HUPs, and a signal inside that trap would end it.
+canary_cancel() {
+  trap '' HUP INT TERM
+  exit "$1"
+}
 canary_cleanup() {
-  trap '' INT TERM # a second signal must not cut the removal short
-  if [ -n "$canary_live" ] && [ -n "${!:-}" ]; then stop_job "$!"; fi
+  trap '' HUP INT TERM
+  if [ -n "$canary_live" ] && [ -n "${!:-}" ] && ! stop_job "$!"; then
+    echo "canary: remove $canary_state yourself if it is still there" >&2
+    remove_temp "$canary_state" || :
+    return
+  fi
   remove_temp "$canary_state"
 }
 canary_job() (

@@ -187,12 +187,13 @@ func gitRepo(t *testing.T, dir, file string) {
 	}
 }
 
-// commitAll makes dir a git repository whose HEAD holds every file in it.
+// commitAll makes dir a git repository whose HEAD holds every file in it. It turns off the commit's
+// automatic maintenance, which detaches and could remove its lock in .git while a test reads the tree.
 func commitAll(dir string) error {
 	for _, args := range [][]string{
 		{"init", "-q"},
 		{"add", "-A"},
-		{"-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "base"},
+		{"-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "maintenance.auto=false", "commit", "-q", "--allow-empty", "-m", "base"},
 	} {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
@@ -201,6 +202,22 @@ func commitAll(dir string) error {
 		}
 	}
 	return nil
+}
+
+// commitAll leaves no detached git maintenance process, which would change .git under the test.
+func TestCommitAllStartsNoMaintenance(t *testing.T) {
+	trace := filepath.Join(t.TempDir(), "trace")
+	t.Setenv("GIT_TRACE", trace)
+	if err := commitAll(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(data); !strings.Contains(got, "git commit") || strings.Contains(got, "maintenance run") {
+		t.Fatalf("want a commit and no maintenance run:\n%s", got)
+	}
 }
 
 func runIDs(t *testing.T, home string) []string {

@@ -137,11 +137,75 @@ echo '{"verdict": "pass", "observation": "real"}'
 		later := verilex(t, root, nil, "run", "store-open")
 		equal(t, later.code, 2)
 		contains(t, later.stderr, linkRefusal)
+
+		// The refusal's advice clears it: with the real folder back in its place, verilex runs again.
+		runs := filepath.Dir(record.Dir)
+		if err := os.Remove(runs); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(runs+".gone", runs); err != nil {
+			t.Fatal(err)
+		}
+		restored := verilex(t, root, nil, "run", "store-open")
+		equal(t, restored.code, 0)
+	})
+
+	// With VERILEX_HOME unset, a link above the default state home is refused with the setting that
+	// chooses another path, and setting it clears the refusal. Issue #283.
+	t.Run("default-state-home", func(t *testing.T) {
+		root := product(t)
+		base := filepath.Dir(root)
+		user, target := filepath.Join(base, "user"), filepath.Join(base, "disk")
+		for _, dir := range []string{filepath.Join(user, ".local"), target} {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		link := filepath.Join(user, ".local", "state")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		// verilex reads an empty VERILEX_HOME as unset.
+		refused := verilex(t, root, map[string]string{"VERILEX_HOME": "", "HOME": user}, "run", "store-open")
+		equal(t, refused.code, 2)
+		contains(t, refused.stderr, "refused: "+link+linkRefusal)
+		equal(t, entries(t, target), []string{})
+		equal(t, stores(t, root), []string{})
+
+		moved := verilex(t, root, map[string]string{"VERILEX_HOME": filepath.Join(target, "verilex"), "HOME": user}, "run", "store-open")
+		equal(t, moved.code, 0)
+	})
+
+	// A linked TMPDIR is refused too when cleanup needs its fallback folder, with advice that can
+	// fix TMPDIR. Issue #227.
+	t.Run("linked-tmpdir", func(t *testing.T) {
+		root := product(t)
+		outside, target := t.TempDir(), t.TempDir()
+		// The refusal names the path past any system link, such as macOS's /var.
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmp := filepath.Join(base, "tmp")
+		if err := os.Symlink(target, tmp); err != nil {
+			t.Fatal(err)
+		}
+		addWord(t, root, "store-glanced", `runs=$(dirname "$(dirname "$VERILEX_EVIDENCE")")
+mv "$runs" "$runs.gone"
+ln -s "$OUTSIDE" "$runs"
+echo '{"verdict": "pass", "observation": "real"}'
+`)
+		done := verilex(t, root, map[string]string{"OUTSIDE": outside, "TMPDIR": tmp}, "run", "store-open | store-glanced")
+		equal(t, done.code, 2)
+		contains(t, done.stderr, "could not create cleanup evidence folder: "+tmp+linkRefusal)
+		equal(t, stores(t, root), []string{})
+		equal(t, entries(t, target), []string{})
+		equal(t, entries(t, outside), []string{})
 	})
 }
 
 // linkRefusal is how verilex names a link it refuses on the state path. Issue #188.
-const linkRefusal = " is a link, and verilex does not follow links on its state path; set VERILEX_HOME to the real folder\n"
+const linkRefusal = " is a link, and verilex does not follow links on its state path; put the real folder back in its place, or use a path without links (VERILEX_HOME sets the state path, TMPDIR the cleanup fallback)\n"
 
 // S1: A concurrent process swapping the evidence directory or stdout while verilex is scanning
 // cannot redirect reads, redactions or chmods outside the run, nor bypass a hidden secret for a

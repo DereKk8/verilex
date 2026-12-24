@@ -113,7 +113,7 @@ echo '{"verdict": "pass", "observation": "fine"}'
 		t.Fatal(err, done.stdout, done.stderr)
 	}
 	equal(t, record.Cleanup, "done")
-	contains(t, *record.Reason, "run directory was replaced or removed; could not create cleanup evidence folder:")
+	contains(t, *record.Reason, "run directory was replaced or removed; could not create cleanup evidence folder under TMPDIR:")
 	equal(t, stores(t, root), []string{})
 	equal(t, entries(t, outside), []string{})
 }

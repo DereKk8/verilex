@@ -186,7 +186,12 @@ echo '{"verdict": "pass", "observation": "real"}'
 		if err != nil {
 			t.Fatal(err)
 		}
-		tmp := filepath.Join(base, "tmp")
+		// Long enough that the 300-character cause line cuts the refusal inside this path.
+		long := filepath.Join(base, strings.Repeat("p", 200))
+		if err := os.Mkdir(long, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		tmp := filepath.Join(long, "tmp")
 		if err := os.Symlink(target, tmp); err != nil {
 			t.Fatal(err)
 		}
@@ -197,7 +202,9 @@ echo '{"verdict": "pass", "observation": "real"}'
 `)
 		done := verilex(t, root, map[string]string{"OUTSIDE": outside, "TMPDIR": tmp}, "run", "store-open | store-glanced")
 		equal(t, done.code, 2)
-		contains(t, done.stderr, "could not create cleanup evidence folder: "+tmp+linkRefusal)
+		contains(t, done.stderr, "could not create cleanup evidence folder under TMPDIR: "+tmp+linkRefusal)
+		// The stdout line is cut, but still names the setting to change. Issue #286.
+		contains(t, done.stdout, "  cause: run directory was replaced or removed; could not create cleanup evidence folder under TMPDIR: ")
 		equal(t, stores(t, root), []string{})
 		equal(t, entries(t, target), []string{})
 		equal(t, entries(t, outside), []string{})
@@ -205,7 +212,7 @@ echo '{"verdict": "pass", "observation": "real"}'
 }
 
 // linkRefusal is how verilex names a link it refuses on the state path. Issue #188.
-const linkRefusal = " is a link, and verilex does not follow links on its state path; put the real folder back in its place, or use a path without links (VERILEX_HOME sets the state path, TMPDIR the cleanup fallback)\n"
+const linkRefusal = " is a link, and verilex does not follow links on its state path; put the real folder back in its place, or use a path without links (TMPDIR sets the cleanup fallback, VERILEX_HOME the state path)\n"
 
 // S1: A concurrent process swapping the evidence directory or stdout while verilex is scanning
 // cannot redirect reads, redactions or chmods outside the run, nor bypass a hidden secret for a
@@ -513,8 +520,8 @@ echo '{"verdict": "fail", "observation": "real", "preconditions_held": true}'
 		equal(t, *record.Verdict, "inconclusive")
 		equal(t, record.Cleanup, "done")
 		equal(t, stores(t, root), []string{})
-		contains(t, *record.Reason, "run directory was replaced or removed; could not create cleanup evidence folder:")
-		contains(t, done.stderr, "run directory was replaced or removed; could not create cleanup evidence folder:")
+		contains(t, *record.Reason, "run directory was replaced or removed; could not create cleanup evidence folder under TMPDIR:")
+		contains(t, done.stderr, "run directory was replaced or removed; could not create cleanup evidence folder under TMPDIR:")
 		equal(t, entries(t, outPycache), []string{"sentinel"})
 		if _, err := os.Stat(filepath.Join(root, ".verilex", "frame", "__pycache__")); !os.IsNotExist(err) {
 			t.Fatalf("checkout gained __pycache__: %v", err)

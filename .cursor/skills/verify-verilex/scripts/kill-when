@@ -2,8 +2,8 @@
 # verify-verilex Helper: SIGKILL the SESSION/bin/verilex started after this helper as soon as FILE holds TEXT.
 # usage: kill-when SESSION FILE TEXT
 # Start it in the background before the command it kills: it finds the process first, so the kill
-# lands within milliseconds of the write. It never kills a verilex that already ran when it started, but
-# start no other verilex in that session until it exits. FILE counts only as a regular file. Linux only.
+# lands within milliseconds of the write. It spares every verilex that started before it, but start no
+# other verilex in that session until it exits. FILE counts only as a regular file. Linux only.
 # Prints `killed: <pid>...` and exits 0. Exits 1 when the process ended first or nothing matched within
 # 40 seconds.
 set -euo pipefail
@@ -12,6 +12,7 @@ set -euo pipefail
 exec python3 -I - "$@" <<'PY'
 import os
 import signal
+import stat
 import sys
 import time
 
@@ -26,20 +27,21 @@ def running(pid):
 
 
 def started(pid):
-    # Field 22 of stat, in clock ticks since boot; the name in field 2 may itself hold spaces or parentheses.
+    # Field 22 of stat, in 10 ms clock ticks since boot; the name in field 2 may itself hold spaces or
+    # parentheses. Linux gives out pids in rising order, so the pid orders the processes of one tick, unless
+    # pids wrap around within it.
     try:
-        with open(f"/proc/{pid}/stat", "rb") as stat:
-            return int(stat.read().rpartition(b")")[2].split()[19])
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            return int(f.read().rpartition(b")")[2].split()[19]), int(pid)
     except OSError:
-        return -1
+        return -1, int(pid)
 
 
 def holds():
-    if not os.path.isfile(path):  # opening a named pipe with no writer would block past the deadline
-        return False
     try:
-        with open(path, "rb") as log:
-            return text in log.read()
+        # Without O_NONBLOCK, opening a named pipe with no writer would block past the deadline.
+        with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as log:
+            return stat.S_ISREG(os.fstat(log.fileno()).st_mode) and text in log.read()
     except OSError:
         return False
 
@@ -47,7 +49,7 @@ def holds():
 deadline, pids, own = time.monotonic() + 40, [], started(os.getpid())
 while time.monotonic() < deadline:
     if not pids:
-        pids = [int(p) for p in os.listdir("/proc") if p.isdigit() and running(p) and started(p) >= own]
+        pids = [int(p) for p in os.listdir("/proc") if p.isdigit() and running(p) and started(p) > own]
     elif holds():
         break
     elif not any(running(p) for p in pids):

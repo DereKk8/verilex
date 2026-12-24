@@ -350,6 +350,7 @@ func TestDishonestWordResultsAreInconclusive(t *testing.T) {
 		{"secret-after-form-feed-escape", `printf '%s\n' "line\\fghp_$(printf 'A%.0s' $(seq 36))" > "$VERILEX_EVIDENCE/env.txt"` + "\n" + `echo '{"verdict": "pass", "observation": "fine"}'` + "\n", "secret pattern in evidence env.txt"},
 		{"secret-after-octal-escape", `printf '%s\n' "token\\075ghp_$(printf 'A%.0s' $(seq 36))" > "$VERILEX_EVIDENCE/env.txt"` + "\n" + `echo '{"verdict": "pass", "observation": "fine"}'` + "\n", "secret pattern in evidence env.txt"},
 		{"secret-after-quoted-printable", `printf '%s\n' "token=3Dghp_$(printf 'A%.0s' $(seq 36))" > "$VERILEX_EVIDENCE/env.txt"` + "\n" + `echo '{"verdict": "pass", "observation": "fine"}'` + "\n", "secret pattern in evidence env.txt"},
+		{"secret-after-lower-quoted-printable", `printf '%s\n' "token=3dghp_$(printf 'A%.0s' $(seq 36))" > "$VERILEX_EVIDENCE/env.txt"` + "\n" + `echo '{"verdict": "pass", "observation": "fine"}'` + "\n", "secret pattern in evidence env.txt"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1513,6 +1514,54 @@ echo "ghp_$(printf 'A%.0s' $(seq 36))" > "$VERILEX_EVIDENCE/t.txt"
 					t.Fatalf("a token reached the output: %q", done.stdout+done.stderr)
 				}
 			}
+		})
+	}
+}
+
+// A step that gives its whole evidence directory to another user, as a container that changes the
+// owner of its mount does, keeps verilex from saving the step's exit record: the step is
+// inconclusive, also when verilex can still read its report, and never `not run` (issue #82).
+func TestEvidenceDirectoryGivenToAnotherUser(t *testing.T) {
+	t.Parallel()
+	otherUser(t)
+	give := func(mode string) string {
+		return `chmod -R a+rX "$VERILEX_EVIDENCE"
+chmod ` + mode + ` "$VERILEX_EVIDENCE"
+unshare --map-auto --map-root-user chown -R 1:1 "$VERILEX_EVIDENCE"
+`
+	}
+	pass := `echo '{"verdict": "pass", "observation": "fine"}'` + "\n"
+	fail := `echo '{"verdict": "fail", "preconditions_held": true, "detail": "broken"}'` + "\n"
+	secret := `echo "ghp_$(printf 'A%.0s' $(seq 36))" > "$VERILEX_EVIDENCE/t.txt"` + "\n"
+	forged := `echo 7 > "$VERILEX_EVIDENCE/exit"` + "\n"
+	for _, c := range []struct{ name, word, doctor, reason string }{
+		{"closed", pass + give("700"), "", "store-glanced: cannot scan evidence stdout: permission denied"},
+		{"readable", pass + give("755"), "", "store-glanced: cannot scan evidence 02-store-glanced: permission denied"},
+		{"readable red", fail + give("755") + "exit 1\n", "", "store-glanced: cannot scan evidence 02-store-glanced: permission denied"},
+		{"readable with a forged exit", forged + pass + give("755"), "", "store-glanced: cannot scan evidence 02-store-glanced: permission denied"},
+		{"readable with a secret", secret + pass + give("755"), "", "store-glanced: secret pattern in evidence t.txt"},
+		{"readable doctor", pass, give("755"), "doctor refused the instance (exit 2)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			root := product(t)
+			t.Cleanup(func() {
+				exec.Command("unshare", "--map-auto", "--map-root-user", "rm", "-rf", filepath.Join(filepath.Dir(root), "state")).Run()
+			})
+			addWord(t, root, "store-glanced", c.word)
+			if c.doctor != "" {
+				write(t, filepath.Join(root, ".verilex", "frame", "doctor"), "#!/bin/sh\n"+c.doctor, 0755)
+			}
+			done := verilex(t, root, nil, "run", "store-open | store-glanced")
+			equal(t, done.code, 2)
+			record := lastRun(t, root)
+			equal(t, *record.Verdict, "inconclusive")
+			equal(t, *record.Reason, c.reason)
+			if c.doctor == "" {
+				equal(t, verdicts(record), []string{"green", "inconclusive"})
+			}
+			equal(t, record.Cleanup, "done")
+			equal(t, stores(t, root), []string{})
 		})
 	}
 }

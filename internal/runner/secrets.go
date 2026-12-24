@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"io/fs"
 	"slices"
 	"strconv"
 	"strings"
@@ -178,8 +179,8 @@ func (f finding) changed() (finding, error) {
 // size is the text's length as its file reports it, only to size the buffers: a procfs file
 // reports 0 and cannot seek to its end, so the scan never asks the text itself.
 //
-// The text is the bytes the first read finds: a later read sees only that many, so bytes a live
-// writer appends are not part of it. When a later read finds those bytes changed, as when a live
+// The text is the bytes the first read finds, up to where a file ended when that read began (see
+// firstRead): a later read sees only that many, so bytes a live writer appends are not part of it. When a later read finds those bytes changed, as when a live
 // writer truncates or rewrites the file, a text in which any read found a secret is whole, and
 // any other text is scanned again from its start, up to scanAttempts times in all, and is then
 // errChanged.
@@ -207,10 +208,13 @@ func (s secrets) findOnce(r io.ReadSeeker, size int64) (finding, error) {
 		if _, err := r.Seek(0, io.SeekStart); err != nil {
 			return f, err
 		}
-		h := sha256.New()
-		d := &decoder{r: io.TeeReader(r, h), unescape: unescape, chunk: chunk}
+		d, h := &decoder{unescape: unescape, chunk: chunk}, sha256.New()
 		if unescape {
 			d.r, h = f.reread(r)
+		} else if first, err := newFirstRead(r); err != nil {
+			return f, err
+		} else {
+			d.r = io.TeeReader(first, h)
 		}
 		spans, err := findBuiltins(d, s.builtin, s.window, int(min(length, int64(s.window)+2*guard)))
 		if err != nil {
@@ -245,6 +249,53 @@ func (s secrets) findOnce(r io.ReadSeeker, size int64) (finding, error) {
 	spans, whole, err := findWhole(data, s.project)
 	f.spans, f.whole = append(f.spans, spans...), whole
 	return f, err
+}
+
+// firstRead reads a file up to where it ended when the read began, so a writer that appends faster
+// than the patterns run cannot keep the scan from ending.
+type firstRead struct {
+	r    io.Reader
+	stat func() (fs.FileInfo, error)
+	// at is how many bytes were read, and end is where the read ends, or 0 while no stat has given
+	// the file a length.
+	at, end int64
+}
+
+// newFirstRead returns the first read of r, which is r itself when r is not a file.
+func newFirstRead(r io.Reader) (io.Reader, error) {
+	file, ok := r.(interface{ Stat() (fs.FileInfo, error) })
+	if !ok {
+		return r, nil
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	return &firstRead{r: r, stat: file.Stat, end: info.Size()}, nil
+}
+
+func (f *firstRead) Read(p []byte) (int, error) {
+	if f.end > 0 {
+		if f.at >= f.end {
+			return 0, io.EOF
+		}
+		p = p[:min(int64(len(p)), f.end-f.at)]
+	}
+	n, err := f.r.Read(p)
+	f.at += int64(n)
+	if f.end > 0 || n == 0 || err != nil {
+		return n, err
+	}
+	// A file without a length gave bytes: a writer has started to fill it, and it has a length now,
+	// or it is one that never reports a length, as in procfs, and is read to its end.
+	info, err := f.stat()
+	if err != nil {
+		return n, err
+	}
+	if info.Size() > 0 {
+		f.end = max(f.at, info.Size())
+	}
+	return n, nil
 }
 
 // findWhole returns where patterns match in data read as one text, and whether one matched no

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"io/fs"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -311,6 +312,94 @@ func TestScanOfATextThatChangesBetweenReadsNeverKeepsAFoundSecret(t *testing.T) 
 				}
 			}
 		})
+	}
+}
+
+// growing is a file that a live writer appends to faster than any scan reads it: each read finds more
+// lines, up to limit bytes, past which a read fails. Its stats report sizes in turn, then the last.
+type growing struct {
+	at, limit int64
+	sizes     []int64
+	stats     int
+}
+
+const growingLine = `GET /items \n ok` + "\n"
+
+var errReadOn = errors.New("the scan read on after the file's end at its stat")
+
+func (g *growing) Read(p []byte) (int, error) {
+	if g.at+int64(len(p)) > g.limit {
+		return 0, errReadOn
+	}
+	for i := range p {
+		p[i] = growingLine[(g.at+int64(i))%int64(len(growingLine))]
+	}
+	g.at += int64(len(p))
+	return len(p), nil
+}
+
+func (g *growing) Seek(offset int64, _ int) (int64, error) { g.at = offset; return offset, nil }
+
+func (g *growing) Stat() (fs.FileInfo, error) {
+	size := g.sizes[min(g.stats, len(g.sizes)-1)]
+	g.stats++
+	return sized{size: size}, nil
+}
+
+type sized struct {
+	fs.FileInfo
+	size int64
+}
+
+func (s sized) Size() int64 { return s.size }
+
+// The scan of a file that a live writer keeps appending to ends where the file ended when the scan
+// began to read it, or, when the file was empty then, where it ended once it held bytes. The
+// writer here is always ahead of the scan, so the test does not depend on the speed of either
+// (issue #177, ZT S1 of the review at 2bb5f4f).
+func TestScanOfAFileThatKeepsGrowingEnds(t *testing.T) {
+	never, err := dictionary.CompilePattern(`NEVER-\d`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name  string
+		sizes []int64
+		want  int64
+	}{
+		{"lines at the stat", []int64{300_001, 1 << 40}, 300_001},
+		{"empty at the stat", []int64{0, 300_001, 1 << 40}, 300_001},
+		{"empty, then truncated at the next stat", []int64{0, 0, 300_001, 1 << 40}, 300_001},
+		{"empty, then shorter than what was read", []int64{0, 1, 1 << 40}, 64 << 10},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, err := patterns(dictionary.Project{SecretPatterns: []*regexp2.Regexp{never}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f, err := s.find(&growing{limit: 4 << 20, sizes: c.sizes}, c.sizes[0])
+			if err != nil || f.found() || f.size != c.want {
+				t.Fatalf("got a text of %d bytes, found %v, %v; want %d bytes", f.size, f.found(), err, c.want)
+			}
+		})
+	}
+}
+
+// unsized is a file that never reports a length, as in procfs.
+type unsized struct{ *bytes.Reader }
+
+func (unsized) Stat() (fs.FileInfo, error) { return sized{}, nil }
+
+// A file that never reports a length is still read to its end.
+func TestScanReadsAFileWithoutALengthToItsEnd(t *testing.T) {
+	s, err := patterns(dictionary.Project{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte(strings.Repeat(growingLine, 20_000) + "ghp_" + strings.Repeat("A", 36))
+	f, err := s.find(unsized{bytes.NewReader(data)}, 0)
+	if err != nil || f.size != int64(len(data)) || !slices.Equal(f.spans, []span{{f.size - 40, f.size}, {f.size - 40, f.size}}) {
+		t.Fatalf("got %+v %v, want the token at the end of %d bytes", f, err, len(data))
 	}
 }
 

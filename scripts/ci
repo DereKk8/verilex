@@ -105,38 +105,58 @@ vuln() (
 gitleaks=github.com/zricethezav/gitleaks/v8@v8.30.1
 secrets() (
   main="$(git show-ref --verify --hash refs/remotes/origin/main)" ||
-    { echo "secrets: refs/remotes/origin/main is absent (run: git fetch origin main)"; return 1; }
+    { echo "secrets: refs/remotes/origin/main is absent or git failed (see above), so no commit was scanned (run: git fetch origin main)"; return 1; }
   # gitleaks reads a .gitleaksignore in the checkout whatever -i names, so the step refuses one.
   [ ! -e .gitleaksignore ] ||
     { echo "secrets: .gitleaksignore is not allowed; state an exception in .gitleaks.toml with its reason"; return 1; }
   # --remerge-diff shows no patch for a merge of three or more parents, so the step refuses one.
-  octopus="$(git rev-list --min-parents=3 "$main..HEAD")"
+  octopus="$(git rev-list --min-parents=3 "$main..HEAD")" ||
+    { echo "secrets: git rev-list failed (see above), so no commit was scanned"; return 1; }
   [ -z "$octopus" ] ||
     { echo "secrets: merge ${octopus:0:12} has more than two parents, which the scan cannot read; merge one branch at a time"; return 1; }
-  tools="$(mktemp -d)"
+  # git shows the commit where a shallow clone stops as one without parents. When the branch history runs down
+  # to such a commit, it hides branch commits, or it holds old commits that a cut origin/main no longer excludes.
+  shallow="$(git rev-parse --is-shallow-repository)" ||
+    { echo "secrets: git rev-parse failed (see above), so no commit was scanned"; return 1; }
+  if [ "$shallow" != false ]; then
+    cut="$(git rev-list --max-parents=0 "$main..HEAD")" ||
+      { echo "secrets: git rev-list failed (see above), so no commit was scanned"; return 1; }
+    [ -z "$cut" ] ||
+      { echo "secrets: the clone is shallow and the branch history stops at ${cut:0:12}, so no commit was scanned (run: git fetch --unshallow origin)"; return 1; }
+  fi
+  tools="$(mktemp -d)" || { echo "secrets: mktemp failed (see above), so no commit was scanned"; return 1; }
   trap 'remove_temp "$tools"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  GOBIN="$tools" go install "$gitleaks"
+  # go builds in GOTMPDIR and leaves its folder there when it is killed, so that folder is in the one removed.
+  GOTMPDIR="$tools" GOBIN="$tools" go install "$gitleaks" ||
+    { echo "secrets: go install $gitleaks failed (see above), so no commit was scanned"; return 1; }
   # One line per finding: commit, file:line and rule, never the secret.
   printf '%s' '{{ range . }}{{ printf "%.12s" .Commit }} {{ .File }}:{{ .StartLine }} {{ .RuleID }}{{ "\n" }}{{ end }}' > "$tools/report"
   # A finding exits 3, so a gitleaks failure (1) is never reported as a secret.
   code=0
   # --text, --no-textconv and --no-ext-diff: no attribute or driver turns a patch into "Binary files differ".
-  "$tools/gitleaks" git --no-banner --no-color --log-level debug --redact --ignore-gitleaks-allow -c .gitleaks.toml --exit-code 3 \
+  # --platform none: the report holds no links, so gitleaks need not read the URL of the remote, which it can refuse.
+  "$tools/gitleaks" git --platform none --no-banner --no-color --log-level debug --redact --ignore-gitleaks-allow -c .gitleaks.toml --exit-code 3 \
     -f template --report-template "$tools/report" -r - \
     --log-opts="--no-color --text --no-textconv --no-ext-diff --remerge-diff $main..HEAD" . 2>"$tools/log" || code=$?
   # gitleaks still exits 0 when git fails. A git error on stderr, such as a git older than 2.36 refusing
   # --remerge-diff, is an ERR line; a git that exits non-zero or is killed with no message is only a DBG
   # "command aborted" line, so the log is kept at debug level and shown without its DBG and INF lines.
   grep -E '^[^ ]+ (WRN|ERR|FTL) |^[^ ]+ DBG command aborted' "$tools/log" >&2 || :
-  if [ "$code" = 0 ] && grep -qE '^[^ ]+ (ERR|FTL) |^[^ ]+ DBG command aborted' "$tools/log"; then code=git; fi
+  # gitleaks may have read some commits before git failed; its INF line counts them.
+  unread="no commit was scanned"
+  reached="$(sed -nE 's/^.* INF ([0-9]+) commits scanned\..*/\1/p' "$tools/log")"
+  [ "${reached:-0}" = 0 ] || unread="only part of the branch was scanned (the scan reached $reached of its commits)"
+  git_failed=""
+  ! grep -qE '^[^ ]+ (ERR|FTL) |^[^ ]+ DBG command aborted' "$tools/log" || git_failed=1
   case $code in
     0) ;;
-    3) echo "secrets: a commit adds a secret literal; build a made-up one at run time (fakeSecret in tests/)"; return 1 ;;
-    git) echo "secrets: git failed under gitleaks (see above), so no commit was scanned"; return 1 ;;
-    *) echo "secrets: gitleaks failed (exit $code), so no commit was scanned"; return 1 ;;
+    3) echo "secrets: a commit adds a secret literal; build a made-up one at run time (fakeSecret in tests/)" ;;
+    *) echo "secrets: gitleaks failed (exit $code), so $unread"; return 1 ;;
   esac
+  [ -z "$git_failed" ] || { echo "secrets: git failed under gitleaks (see above), so $unread"; return 1; }
+  [ "$code" = 0 ]
 )
 # The docs web app: a module of its own, outside go.work, so the core and the launcher keep no
 # dependencies. Vetted with the core's staticcheck, tested, and every docs link and anchor checked.

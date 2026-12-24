@@ -38,8 +38,10 @@ def started(pid):
 
 
 def holds():
+    if not os.path.isfile(path):  # opening a pipe that is already there would release its writer
+        return False
     try:
-        # Without O_NONBLOCK, opening a named pipe with no writer would block past the deadline.
+        # Without O_NONBLOCK, opening a pipe that just took the file's place would block past the deadline.
         with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as log:
             return stat.S_ISREG(os.fstat(log.fileno()).st_mode) and text in log.read()
     except OSError:

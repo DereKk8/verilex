@@ -1,0 +1,102 @@
+{
+ "version": 1,
+ "summary": "A link verilex cannot follow and a file that fails on read are named as unread, and neither passes green nor stops the secret scan.",
+ "files": [
+  {
+   "path": "internal/runner/evidence.go",
+   "summary": "Reads links and files of the evidence and decides what is a leak, unread, or harmless.",
+   "annotations": [
+    {
+     "newRange": [
+      317,
+      318
+     ],
+     "summary": "scanEntry passes a link as harmless only when its lookup proves it leads nowhere or to a non-file.",
+     "rationale": "Before, every failed stat passed as harmless, so a link into a closed folder ended green (#248, #259). Verified: TestLinkIntoAnUnsearchableFolderIsUnread and TestSymlinkTargetsInEvidence. The fstat error branch after a successful open has no test.",
+     "author": "fm/verilex-unread-links"
+    },
+    {
+     "newRange": [
+      366,
+      367
+     ],
+     "summary": "scanEntry replaces a file whose read failed after a secret was found with the marker and reports it unread.",
+     "rationale": "The spans cover only the part that was read, so no redacted copy can be trusted. Verified: TestEvidenceFileThatFailsPartWayKeepsNoFoundSecret, which fails without this condition.",
+     "author": "fm/verilex-unread-links"
+    },
+    {
+     "newRange": [
+      229,
+      230
+     ],
+     "summary": "tree keeps an entry unread when a permission error comes from reading it, not from rewriting it.",
+     "rationale": "A held leak with a permission error used to mean only that another user owns the file. No test forces a permission error during a read.",
+     "author": "fm/verilex-unread-links"
+    },
+    {
+     "newRange": [
+      386,
+      402
+     ],
+     "summary": "leadsNowhere lists the four errors that mean nobody can open a file through the link.",
+     "rationale": "ELOOP also covers a chain of links too long to follow: no user can open a file through it either. Verified on Linux only.",
+     "author": "fm/verilex-unread-links"
+    }
+   ]
+  },
+  {
+   "path": "internal/runner/runner.go",
+   "summary": "Runs one word and judges its report after the scan.",
+   "annotations": [
+    {
+     "newRange": [
+      521,
+      525
+     ],
+     "summary": "word no longer returns before the scan when its stdout is missing or fails on read.",
+     "rationale": "The early return left tokens in every other evidence file. Verified: TestRemovedWordStdoutDoesNotStopTheScan, which fails on main. An EIO on stdout itself was not driven.",
+     "author": "fm/verilex-unread-links"
+    }
+   ]
+  },
+  {
+   "path": "internal/runner/secrets.go",
+   "summary": "Finds secrets in windows and writes the redacted copy.",
+   "annotations": [
+    {
+     "newRange": [
+      373,
+      373
+     ],
+     "summary": "findBuiltins searches the bytes read before a read error and returns their matches with the error.",
+     "rationale": "The decoder ends the text at the error instead of dropping its last bytes, so a token right before the failure is found. Verified: TestFindKeepsTheSecretsReadBeforeAReadError.",
+     "author": "fm/verilex-unread-links"
+    },
+    {
+     "newRange": [
+      642,
+      652
+     ],
+     "summary": "entryReader marks a source read error as unread, so the copy's own write errors still stop the scan.",
+     "rationale": "Both errors come back through io.CopyN and look alike otherwise. Verified: TestRedactedCopyTellsAReadErrorFromAWriteError.",
+     "author": "fm/verilex-unread-links"
+    }
+   ]
+  },
+  {
+   "path": "tests/evidence_read_error_linux_test.go",
+   "summary": "Fails one read of an evidence file with a seccomp filter and checks run and cleanup.",
+   "annotations": [
+    {
+     "newRange": [
+      1,
+      84
+     ],
+     "summary": "The word builds the failing file with awk and truncate instead of head.",
+     "rationale": "The filter also reaches the word: head asked its pipe for the same byte count, failed, and cut the file short. Verified with 20 repeats.",
+     "author": "fm/verilex-unread-links"
+    }
+   ]
+  }
+ ]
+}

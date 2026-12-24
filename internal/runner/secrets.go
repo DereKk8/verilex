@@ -180,10 +180,11 @@ func (f finding) changed() (finding, error) {
 // reports 0 and cannot seek to its end, so the scan never asks the text itself.
 //
 // The text is the bytes the first read finds, up to where a file ended when that read began (see
-// firstRead): a later read sees only that many, so bytes a live writer appends are not part of it. When a later read finds those bytes changed, as when a live
-// writer truncates or rewrites the file, a text in which any read found a secret is whole, and
-// any other text is scanned again from its start, up to scanAttempts times in all, and is then
-// errChanged.
+// firstRead): a later read sees only that many, so bytes a live writer appends are not part of it.
+// When a later read finds those bytes changed, as when a live writer truncates or rewrites the
+// file, a text in which any read found a secret is whole, and any other text is scanned again from
+// its start, up to scanAttempts times in all, and is then errChanged. When a read fails, find
+// returns its error with the secrets found in the bytes read before it.
 func (s secrets) find(r io.ReadSeeker, size int64) (finding, error) {
 	for attempt := 1; ; attempt++ {
 		f, err := s.findOnce(r, size)
@@ -217,10 +218,10 @@ func (s secrets) findOnce(r io.ReadSeeker, size int64) (finding, error) {
 			d.r = io.TeeReader(first, h)
 		}
 		spans, err := findBuiltins(d, s.builtin, s.window, int(min(length, int64(s.window)+2*guard)))
+		f.spans = append(f.spans, spans...)
 		if err != nil {
 			return f, err
 		}
-		f.spans = append(f.spans, spans...)
 		if !unescape {
 			f.size, f.sum = d.at, [sha256.Size]byte(h.Sum(nil))
 		} else if !f.same(h, d.at) {
@@ -343,15 +344,14 @@ type progress struct {
 // findBuiltins returns where the built-in patterns match in the text d decodes, holding about
 // size runes of it at a time, in room for that many to start with. Each pattern searches the text
 // as one: a match counts only when every attempt that could start before it was decided in the
-// window, so the matches are those the pattern finds in the whole text.
+// window, so the matches are those the pattern finds in the whole text. When a read of the text
+// fails, it returns the error with the matches in the bytes read before it.
 func findBuiltins(d *decoder, builtins []builtin, size, room int) ([]span, error) {
 	w := &runes{size: size, text: make([]rune, 0, room), offsets: make([]int64, 0, room)}
 	state := make([]progress, len(builtins))
 	spans := []span{}
 	for {
-		if err := w.fill(d); err != nil {
-			return nil, err
-		}
+		w.fill(d)
 		hi := w.lo + int64(len(w.text))
 		// An attempt that starts before cut never reads past the window.
 		cut := hi - guard
@@ -370,7 +370,7 @@ func findBuiltins(d *decoder, builtins []builtin, size, room int) ([]span, error
 			spans = append(spans, found...)
 		}
 		if d.done {
-			return spans, nil
+			return spans, d.err
 		}
 		keep := hi
 		for _, st := range state {
@@ -396,13 +396,10 @@ type runes struct {
 // URL-encoded any number of times starts after `%` and two hex digits, a bounded distance: in
 // `%25253Dghp_...` the token follows `%3D`. No other pattern reads that '5': it can neither be
 // part of a token or a key line, which have no '%', nor hide where a token starts.
-func (w *runes) fill(d *decoder) error {
+func (w *runes) fill(d *decoder) {
 	limit := max(w.size, len(w.text)+w.size/2)
 	for len(w.text) < limit {
-		r, at, err := d.next()
-		if err != nil {
-			return err
-		}
+		r, at := d.next()
 		if d.done {
 			break
 		}
@@ -419,7 +416,6 @@ func (w *runes) fill(d *decoder) error {
 		w.text, w.offsets = append(w.text, r), append(w.offsets, at)
 	}
 	w.end = d.at
-	return nil
 }
 
 // offset is the byte offset where rune i starts, or the end of the window.
@@ -541,6 +537,8 @@ type decoder struct {
 	chunk []byte
 	at    int64
 	eof   bool
+	// err is the read error that ended the text early, if any.
+	err error
 	// done is set once the text has no rune left.
 	done bool
 	// escaped reports that the text holds an escape that unescape decodes.
@@ -550,23 +548,24 @@ type decoder struct {
 // escapeMax is the longest JSON escape: a UTF-16 surrogate pair.
 const escapeMax = 12
 
-func (d *decoder) next() (rune, int64, error) {
+func (d *decoder) next() (rune, int64) {
 	if len(d.buf) < escapeMax && !d.eof {
 		n := copy(d.chunk, d.buf)
 		for n < escapeMax && !d.eof {
 			read, err := d.r.Read(d.chunk[n:])
 			n += read
-			if errors.Is(err, io.EOF) {
+			if err != nil {
 				d.eof = true
-			} else if err != nil {
-				return 0, 0, err
+				if !errors.Is(err, io.EOF) {
+					d.err = err
+				}
 			}
 		}
 		d.buf = d.chunk[:n]
 	}
 	if len(d.buf) == 0 {
 		d.done = true
-		return 0, d.at, nil
+		return 0, d.at
 	}
 	r, size := utf8.DecodeRune(d.buf)
 	if r == '\\' {
@@ -579,7 +578,7 @@ func (d *decoder) next() (rune, int64, error) {
 	}
 	at := d.at
 	d.buf, d.at = d.buf[size:], d.at+int64(size)
-	return r, at, nil
+	return r, at
 }
 
 // redact returns data with every secret pattern match replaced, or nil when nothing matched. A
@@ -605,9 +604,10 @@ const copyBlock = 64 << 10
 
 // writeRedacted copies the bytes f scanned from r to w with each span replaced by the marker.
 // Spans that overlap or touch share one marker. Bytes past those the scan read are not copied,
-// and r holding other bytes is errChanged, so w gets no byte the scan did not read.
+// and r holding other bytes is errChanged, so w gets no byte the scan did not read. An error
+// reading r is an unreadErr, and one writing w is not.
 func writeRedacted(w io.Writer, r io.Reader, f finding) error {
-	src, h := f.reread(r)
+	src, h := f.reread(entryReader{r})
 	// The writer is hidden behind a plain io.Writer so the buffer never hands a copy to w whole.
 	out, in := bufio.NewWriterSize(struct{ io.Writer }{w}, copyBlock), bufio.NewReaderSize(src, copyBlock)
 	slices.SortFunc(f.spans, func(a, b span) int { return cmp.Compare(a[0], b[0]) })
@@ -637,6 +637,17 @@ func writeRedacted(w io.Writer, r io.Reader, f finding) error {
 		return errChanged
 	}
 	return out.Flush()
+}
+
+// entryReader reads an evidence entry: an error reading it is an unreadErr.
+type entryReader struct{ io.Reader }
+
+func (e entryReader) Read(p []byte) (int, error) {
+	n, err := e.Reader.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		err = unread(err)
+	}
+	return n, err
 }
 
 // changed is err, or errChanged when the text ended before the bytes the scan read.

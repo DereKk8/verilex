@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
@@ -435,5 +436,59 @@ func TestRedactedCopyReadsAndWritesInBlocks(t *testing.T) {
 	blocks := len(data)/copyBlock + 2
 	if out.String() != want || reads.calls > blocks || writes.calls > blocks {
 		t.Fatalf("%d spans took %d reads and %d writes, want at most %d each; copy ok: %v", len(f.spans), reads.calls, writes.calls, blocks, out.String() == want)
+	}
+}
+
+// failsAfter is a text whose read fails with EIO once data was read, and starts again on a seek.
+type failsAfter struct{ *bytes.Reader }
+
+func (f failsAfter) Read(p []byte) (int, error) {
+	if f.Len() == 0 {
+		return 0, syscall.EIO
+	}
+	return f.Reader.Read(p)
+}
+
+// A text that fails on read gives its error and every secret in the bytes read before it, up to the
+// last one, whatever the size of the window: a caller that hides them leaves none in clear (issue
+// #251).
+func TestFindKeepsTheSecretsReadBeforeAReadError(t *testing.T) {
+	s, err := patterns(dictionary.Project{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := "ghp_" + strings.Repeat("A", 36)
+	head, middle := token+"\n"+strings.Repeat("clean line\n", 100), strings.Repeat("clean line\n", 100)
+	data := []byte(head + middle + token)
+	for _, size := range []int{2 * guard, window} {
+		s.window = size
+		f, err := s.find(failsAfter{bytes.NewReader(data)}, 1<<20)
+		want := []span{{0, int64(len(token))}, {int64(len(data) - len(token)), int64(len(data))}}
+		if !errors.Is(err, syscall.EIO) || !slices.Equal(f.spans, want) {
+			t.Errorf("window %d: got %v %v, want %v and EIO", size, f.spans, err, want)
+		}
+	}
+}
+
+// writeRedacted tells an error reading the evidence, which makes the entry unread, from an error
+// writing the copy, which stops the scan (issue #251).
+func TestRedactedCopyTellsAReadErrorFromAWriteError(t *testing.T) {
+	s, err := patterns(dictionary.Project{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("config ghp_" + strings.Repeat("A", 36) + "\n")
+	f, err := s.find(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failure, ok := unreadable(writeRedacted(io.Discard, failsAfter{bytes.NewReader(data[:9])}, f)); !ok || failure != syscall.EIO.Error() {
+		t.Errorf("a failed read gives %q %v, want an unread entry", failure, ok)
+	}
+	broken, writer := io.Pipe()
+	broken.CloseWithError(syscall.ENOSPC)
+	err = writeRedacted(writer, bytes.NewReader(data), f)
+	if _, ok := unreadable(err); ok || !errors.Is(err, syscall.ENOSPC) {
+		t.Errorf("a failed write gives %v, want ENOSPC, which is not an unread entry", err)
 	}
 }

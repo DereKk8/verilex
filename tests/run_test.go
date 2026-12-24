@@ -850,20 +850,93 @@ echo '{"verdict": "pass", "observation": "fine"}'
 	noSecret(t, root, done, "hunter2")
 }
 
-// A link whose target path names a secret is a leak too, and the link is replaced. A dangling
-// link and a link to a clean file are kept as they are, and the run stays green.
+// A link to a file in a folder verilex cannot search may lead to a secret, so it is never green:
+// the word is inconclusive with the link named, and the rest of its evidence is still scanned
+// (issues #248 and #259).
+func TestLinkIntoAnUnsearchableFolderIsUnread(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root searches a closed folder")
+	}
+	closed := filepath.Join(t.TempDir(), "closed")
+	if err := os.Mkdir(closed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(closed, "app.log"), "fine\n", 0600)
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+	env := map[string]string{"CLOSED": closed}
+	root := product(t)
+	addWord(t, root, "store-glanced", `ln -s "$CLOSED/app.log" "$VERILEX_EVIDENCE/a-link"
+echo '{"verdict": "pass", "observation": "fine"}'
+`)
+	done := verilex(t, root, env, "run", "store-open | store-glanced")
+	contains(t, done.stdout, "  inconclusive  store-glanced: cannot scan evidence a-link: permission denied\n")
+	equal(t, done.code, 2)
+	equal(t, lastRun(t, root).Words[1].Reason, any("cannot scan evidence a-link: permission denied"))
+
+	root = product(t)
+	addWord(t, root, "store-glanced", `ln -s "$CLOSED/app.log" "$VERILEX_EVIDENCE/a-link"
+printf 'ghp_%s\n' "$(printf 'A%.0s' $(seq 36))" > "$VERILEX_EVIDENCE/z.log"
+echo '{"verdict": "pass", "observation": "fine"}'
+`)
+	done = verilex(t, root, env, "run", "store-open | store-glanced")
+	contains(t, done.stdout, "  inconclusive  store-glanced: secret pattern in evidence z.log\n")
+	equal(t, done.code, 2)
+	equal(t, read(t, filepath.Join(lastRun(t, root).Words[1].Evidence, "z.log")), "[redacted]\n")
+
+	// A link to the closed folder itself is not followed, as any link to a directory.
+	root = product(t)
+	addWord(t, root, "store-glanced", `ln -s "$CLOSED" "$VERILEX_EVIDENCE/a-link"
+echo '{"verdict": "pass", "observation": "fine"}'
+`)
+	equal(t, verilex(t, root, env, "run", "store-open | store-glanced").code, 0)
+}
+
+// A word that removes its own stdout has no report, and the rest of its evidence is still scanned:
+// the secret beside it is redacted and named (issue #251).
+func TestRemovedWordStdoutDoesNotStopTheScan(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, script, reason string }{
+		{"clean", "", "stdout is not one result JSON object"},
+		{"secret beside", `printf 'ghp_%s\n' "$(printf 'A%.0s' $(seq 36))" > "$VERILEX_EVIDENCE/z.log"` + "\n", "secret pattern in evidence z.log"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			root := product(t)
+			addWord(t, root, "store-glanced", c.script+`echo '{"verdict": "pass", "observation": "fine"}'
+rm -f "$VERILEX_EVIDENCE/stdout"
+`)
+			done := verilex(t, root, nil, "run", "store-open | store-glanced")
+			equal(t, done.code, 2)
+			contains(t, done.stdout, "  inconclusive  store-glanced: "+c.reason+"\n")
+			equal(t, verdicts(lastRun(t, root)), []string{"green", "inconclusive"})
+			noSecret(t, root, done, "ghp_"+strings.Repeat("A", 36))
+		})
+	}
+}
+
+// A link whose target path names a secret is a leak too, and the link is replaced. A link that
+// leads nowhere, whatever the reason, and a link to a clean file are kept as they are, and the run
+// stays green.
 func TestSymlinkTargetsInEvidence(t *testing.T) {
 	t.Parallel()
 	root := product(t)
 	token := "ghp_" + strings.Repeat("A", 36)
+	long := strings.Repeat("n", 300)
 	addWord(t, root, "store-glanced", `ln -s /nonexistent "$VERILEX_EVIDENCE/dangling"
+ln -s loop "$VERILEX_EVIDENCE/loop"
+ln -s stdout/below "$VERILEX_EVIDENCE/below-a-file"
+ln -s `+long+` "$VERILEX_EVIDENCE/long"
 ln -s "$VERILEX_PROJECT_ROOT/bin/tally" "$VERILEX_EVIDENCE/clean"
 echo '{"verdict": "pass", "observation": "fine"}'
 `)
 	done := verilex(t, root, nil, "run", "store-open | store-glanced")
 	equal(t, done.code, 0)
 	evidence := lastRun(t, root).Words[1].Evidence
-	for name, target := range map[string]string{"dangling": "/nonexistent", "clean": filepath.Join(root, "bin", "tally")} {
+	for name, target := range map[string]string{"dangling": "/nonexistent", "loop": "loop", "below-a-file": "stdout/below", "long": long, "clean": filepath.Join(root, "bin", "tally")} {
 		link, err := os.Readlink(filepath.Join(evidence, name))
 		if err != nil {
 			t.Fatal(err)

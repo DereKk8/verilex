@@ -39,13 +39,13 @@ var keyHead, keyEnd = "-----BEGIN RSA PRIVATE" + " KEY-----", "-----END RSA PRIV
 // wholeTextRedact redacts data the way verilex did before it scanned in windows.
 func wholeTextRedact(t *testing.T, data []byte) []byte {
 	t.Helper()
-	compiled := []*regexp2.Regexp{}
+	compiled := []*projectPattern{}
 	for _, pattern := range wholeTextPatterns {
 		r, err := dictionary.CompilePattern(pattern)
 		if err != nil {
 			t.Fatal(err)
 		}
-		compiled = append(compiled, r)
+		compiled = append(compiled, newProjectPattern(r))
 	}
 	spans, _, err := findWhole(data, compiled)
 	if err != nil {
@@ -490,5 +490,69 @@ func TestRedactedCopyTellsAReadErrorFromAWriteError(t *testing.T) {
 	err = writeRedacted(writer, bytes.NewReader(data), f)
 	if _, ok := unreadable(err); ok || !errors.Is(err, syscall.ENOSPC) {
 		t.Errorf("a failed write gives %v, want ENOSPC, which is not an unread entry", err)
+	}
+}
+
+// failsOnPass is a text whose reads fail with EIO after limit bytes on one pass over it, counted by
+// the seeks to its start.
+type failsOnPass struct {
+	*bytes.Reader
+	pass, limit, seeks int
+}
+
+func (f *failsOnPass) Seek(offset int64, whence int) (int64, error) {
+	f.seeks++
+	return f.Reader.Seek(offset, whence)
+}
+
+func (f *failsOnPass) Read(p []byte) (int, error) {
+	at := f.Size() - int64(f.Len())
+	if f.seeks != f.pass {
+		return f.Reader.Read(p)
+	}
+	if at >= int64(f.limit) {
+		return 0, syscall.EIO
+	}
+	return f.Reader.Read(p[:min(int64(len(p)), int64(f.limit)-at)])
+}
+
+// Whichever read of a text fails, every pattern still searches the bytes read before the failure:
+// find returns the error with a secret only the JSON escape pass finds, and with one only a project
+// pattern finds (issue #300, S1).
+func TestEveryPatternSearchesTheBytesReadBeforeAReadError(t *testing.T) {
+	probe, err := dictionary.CompilePattern(`PROBE-\d{4}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	escaped := `ghp\u005f` + strings.Repeat("A", 36)
+	head := escaped + "\nPROBE-1234\n"
+	data := []byte(head + strings.Repeat("clean line\n", 20_000))
+	s, err := patterns(dictionary.Project{SecretPatterns: []*regexp2.Regexp{probe}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, mark := span{0, int64(len(escaped))}, span{int64(len(escaped) + 1), int64(len(head) - 1)}
+	for pass, name := range []string{"first", "escape", "project"} {
+		f, err := s.find(&failsOnPass{Reader: bytes.NewReader(data), pass: pass + 1, limit: 100_000}, int64(len(data)))
+		if !errors.Is(err, syscall.EIO) || !slices.Contains(f.spans, token) || !slices.Contains(f.spans, mark) {
+			t.Errorf("a failed %s pass gives %v %v, want %v, %v and EIO", name, f.spans, err, token, mark)
+		}
+	}
+	// A pass after the first that fails once before the secret reads the text again, and finds it.
+	for name, text := range map[string][]byte{"escape": data[:len(escaped)+1], "project": data[len(escaped)+1:]} {
+		if f, err := s.find(&failsOnPass{Reader: bytes.NewReader(text), pass: 2}, int64(len(text))); err != nil || !f.found() {
+			t.Errorf("a %s pass that failed once gives %+v %v, want the secret", name, f, err)
+		}
+	}
+	// Nothing was read, so a pattern that matches no text has matched nothing.
+	empty, err := dictionary.CompilePattern(`(?=)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err = patterns(dictionary.Project{SecretPatterns: []*regexp2.Regexp{empty}}); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := s.find(&failsOnPass{Reader: bytes.NewReader(data), pass: 1}, int64(len(data))); !errors.Is(err, syscall.EIO) || f.found() {
+		t.Errorf("a text that gave no byte gives %+v %v, want EIO and no secret", f, err)
 	}
 }

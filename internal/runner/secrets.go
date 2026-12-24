@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -61,7 +62,15 @@ const (
 	// projectCap is the largest file a project pattern scans. A project pattern can depend on the
 	// whole text, so it never runs in windows.
 	projectCap = 16 << 20
+	// searchFloor is the shortest limit a project pattern gets for one text.
+	searchFloor = time.Second / 4
 )
+
+// searchLimit is how long a project pattern may search one text. A pattern that backtracks can take
+// longer than anyone waits, and a pattern that ends in time must not be cut off, also on a busy
+// machine: on a 16 MiB file the usual ones take under 4 s, and one that reads every word of a
+// base64 file twice takes 23 s. Only the test build changes it (faults.go).
+var searchLimit = time.Minute
 
 // redacted stands in for every secret verilex finds in evidence.
 const redacted = "[redacted]"
@@ -79,15 +88,66 @@ type builtin struct {
 // and a project's, which run on a whole text of at most limit bytes.
 type secrets struct {
 	builtin []builtin
-	project []*regexp2.Regexp
+	project []*projectPattern
 	// window is how many runes the built-in patterns read at once.
 	window int
 	// limit is projectCap for a file, and the text's own length for one already in memory.
 	limit int64
 }
 
+// projectPattern is one project pattern. Each text it does not finish halves the limit for the next
+// one, and once such texts took it budget in all, it searches no other, so a run ends however many
+// texts the pattern backtracks on without end.
+type projectPattern struct {
+	re *regexp2.Regexp
+	// limit is how long it may search the next text.
+	limit, budget time.Duration
+}
+
+func newProjectPattern(re *regexp2.Regexp) *projectPattern {
+	return &projectPattern{re: re, limit: searchLimit, budget: 3 * searchLimit}
+}
+
+// search calls match with each match in text, until match returns false, and reports whether the
+// pattern finished in time. The library's own timeout error quotes the whole text, so it goes nowhere.
+func (p *projectPattern) search(text []rune, match func(*regexp2.Match) bool) bool {
+	if p.budget <= 0 {
+		return false
+	}
+	var m *regexp2.Match
+	start := time.Now()
+	for {
+		p.re.MatchTimeout = p.limit - time.Since(start)
+		if p.re.MatchTimeout <= 0 {
+			break
+		}
+		var err error
+		if m == nil {
+			m, err = p.re.FindRunesMatch(text)
+		} else {
+			m, err = p.re.FindNextMatch(m)
+		}
+		if err != nil {
+			break
+		}
+		if m == nil || !match(m) {
+			return true
+		}
+	}
+	p.limit, p.budget = max(p.limit/2, searchFloor), p.budget-time.Since(start)
+	return false
+}
+
 func patterns(project dictionary.Project) (secrets, error) {
-	s := secrets{project: project.SecretPatterns, window: window, limit: projectCap}
+	s := secrets{window: window, limit: projectCap}
+	for _, shared := range project.SecretPatterns {
+		// A search sets the pattern's time limit, and runs that share a project run at once.
+		own, err := dictionary.CompilePattern(shared.String())
+		if err != nil {
+			return secrets{}, err
+		}
+		s.project = append(s.project, newProjectPattern(own))
+	}
 	for _, parts := range builtinParts {
 		b, err := builtin{}, error(nil)
 		compile := func(pattern string) *regexp2.Regexp {
@@ -134,6 +194,11 @@ type finding struct {
 	whole bool
 	// large is a file over projectCap, which the project patterns did not scan.
 	large bool
+	// slow, when set, names a project pattern that did not finish in time. Every other pattern
+	// searched the text, and spans holds what each one found.
+	slow error
+	// again reports that a read after the first one failed, so a pattern missed bytes the first got.
+	again bool
 	// size and sum are the length and SHA-256 of the bytes the scan read: every pattern read the
 	// same ones, and a rewrite copies no other byte.
 	size int64
@@ -144,8 +209,8 @@ type finding struct {
 // was never scanned.
 var errChanged = errors.New("changed while verilex scanned it")
 
-// scanAttempts is how many times find scans a text that changes between its reads before it
-// gives up with errChanged.
+// scanAttempts is how many times find scans a text that changes between its reads, or that only
+// failed after its first read, before it gives up.
 const scanAttempts = 3
 
 // reread reads the bytes of r that the scan read first, hashed into the returned hash.
@@ -183,12 +248,14 @@ func (f finding) changed() (finding, error) {
 // firstRead): a later read sees only that many, so bytes a live writer appends are not part of it.
 // When a later read finds those bytes changed, as when a live writer truncates or rewrites the
 // file, a text in which any read found a secret is whole, and any other text is scanned again from
-// its start, up to scanAttempts times in all, and is then errChanged. When a read fails, find
-// returns its error with the secrets found in the bytes read before it.
+// its start, up to scanAttempts times in all, and is then errChanged. When a read fails, every
+// pattern still searches the bytes read before it, and find returns its error with the secrets found.
+// When a read after the first one fails and no secret was found, find scans the text again, as often
+// as one that changes, because a pattern missed bytes that can be read.
 func (s secrets) find(r io.ReadSeeker, size int64) (finding, error) {
 	for attempt := 1; ; attempt++ {
 		f, err := s.findOnce(r, size)
-		if !errors.Is(err, errChanged) || attempt == scanAttempts {
+		if !errors.Is(err, errChanged) && (!f.again || f.found()) || attempt == scanAttempts {
 			return f, err
 		}
 	}
@@ -197,6 +264,7 @@ func (s secrets) find(r io.ReadSeeker, size int64) (finding, error) {
 // findOnce is one attempt of find.
 func (s secrets) findOnce(r io.ReadSeeker, size int64) (finding, error) {
 	f := finding{}
+	var readErr error
 	length := int64(64 << 10)
 	if size > 0 {
 		length = size
@@ -218,38 +286,42 @@ func (s secrets) findOnce(r io.ReadSeeker, size int64) (finding, error) {
 			d.r = io.TeeReader(first, h)
 		}
 		spans, err := findBuiltins(d, s.builtin, s.window, int(min(length, int64(s.window)+2*guard)))
-		f.spans = append(f.spans, spans...)
-		if err != nil {
-			return f, err
-		}
+		f.spans, readErr = append(f.spans, spans...), cmp.Or(readErr, err)
 		if !unescape {
 			f.size, f.sum = d.at, [sha256.Size]byte(h.Sum(nil))
+			if err != nil && f.size == 0 {
+				return f, err
+			}
+		} else if err != nil {
+			f.again = true
 		} else if !f.same(h, d.at) {
 			return f.changed()
 		}
 		length, escaped = d.at, d.escaped
 	}
 	if len(s.project) == 0 {
-		return f, nil
+		return f, readErr
 	}
 	if s.tooLarge(f.size) {
 		f.large = true
-		return f, nil
+		return f, readErr
 	}
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
-		return f, err
+		return f, cmp.Or(readErr, err)
 	}
 	reader, h := f.reread(r)
 	data, err := io.ReadAll(reader)
 	if err != nil {
-		return f, err
-	}
-	if !f.same(h, int64(len(data))) {
+		f.again = true
+	} else if !f.same(h, int64(len(data))) {
 		return f.changed()
 	}
-	spans, whole, err := findWhole(data, s.project)
-	f.spans, f.whole = append(f.spans, spans...), whole
-	return f, err
+	if readErr = cmp.Or(readErr, err); len(data) == 0 && readErr != nil {
+		return f, readErr
+	}
+	spans, whole, slow := findWhole(data, s.project)
+	f.spans, f.whole, f.slow = append(f.spans, spans...), whole, slow
+	return f, readErr
 }
 
 // firstRead reads a file up to where it ended when the read began, so a writer that appends faster
@@ -300,9 +372,8 @@ func (f *firstRead) Read(p []byte) (int, error) {
 }
 
 // findWhole returns where patterns match in data read as one text, and whether one matched no
-// text.
-func findWhole(data []byte, patterns []*regexp2.Regexp) ([]span, bool, error) {
-	spans := []span{}
+// text. The error names, by its place in the list, a pattern that did not finish in time.
+func findWhole(data []byte, patterns []*projectPattern) (spans []span, whole bool, slow error) {
 	var t text
 	for _, unescape := range []bool{false, true} {
 		if unescape && bytes.IndexByte(data, '\\') < 0 {
@@ -313,20 +384,22 @@ func findWhole(data []byte, patterns []*regexp2.Regexp) ([]span, bool, error) {
 		if unescape && !t.escaped {
 			break
 		}
-		for _, pattern := range patterns {
-			m, err := pattern.FindRunesMatch(t.runes)
-			for ; m != nil && err == nil; m, err = pattern.FindNextMatch(m) {
-				if m.Length == 0 {
-					return nil, true, nil
+		for i, pattern := range patterns {
+			finished := pattern.search(t.runes, func(m *regexp2.Match) bool {
+				if whole = m.Length == 0; !whole {
+					spans = append(spans, span{int64(t.offsets[m.Index]), int64(t.offsets[m.Index+m.Length])})
 				}
-				spans = append(spans, span{int64(t.offsets[m.Index]), int64(t.offsets[m.Index+m.Length])})
+				return !whole
+			})
+			if whole {
+				return nil, true, nil
 			}
-			if err != nil {
-				return nil, false, err
+			if !finished && slow == nil {
+				slow = fmt.Errorf("project secret_patterns[%d] timed out", i)
 			}
 		}
 	}
-	return spans, false, nil
+	return spans, false, slow
 }
 
 // progress is how far one built-in pattern has searched a text.
@@ -583,19 +656,21 @@ func (d *decoder) next() (rune, int64) {
 
 // redact returns data with every secret pattern match replaced, or nil when nothing matched. A
 // match of no text marks a secret whose extent is unknown, so the whole of data is replaced.
-// data is in memory already, so the project patterns scan it whatever its length.
+// data is in memory already, so the project patterns scan it whatever its length. An error is a
+// pattern that did not finish: data, and what redact returns, can then still hold a secret, so a
+// caller must not record or print either.
 func redact(data []byte, s secrets) ([]byte, error) {
 	s.limit = int64(len(data))
 	f, err := s.find(bytes.NewReader(data), s.limit)
 	if err != nil || !f.found() {
-		return nil, err
+		return nil, unread(cmp.Or(err, f.slow))
 	}
 	if f.whole {
 		return []byte(redacted), nil
 	}
 	clean := &bytes.Buffer{}
 	err = writeRedacted(clean, bytes.NewReader(data), f)
-	return clean.Bytes(), err
+	return clean.Bytes(), unread(cmp.Or(err, f.slow))
 }
 
 // copyBlock is how many bytes writeRedacted reads and writes at once, so a text dense with

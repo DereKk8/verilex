@@ -349,10 +349,28 @@ func (r *Run) drive(p Plan) error {
 		r.stop(verdict.Inconclusive, "launch exited "+exitText(frame.Exit))
 		return nil
 	}
-	data, err := launchDir.readFileNoFollow("stdout")
-	if err != nil {
+	data, readErr := launchDir.readFileNoFollow("stdout")
+	report := data
+	if readErr != nil {
+		report, _ = readReport(launchDir)
+	}
+	// A secret only a decoded value shows, such as a project pattern anchored to a whole value,
+	// ends the launch as a scanned one does: the instance is not recorded, and cleanup finds it by
+	// the run's label.
+	last := &r.record.Frame[len(r.record.Frame)-1]
+	if err = redactReport(&verdict.Judgment{}, report, launchDir, r.patterns, &last.Scan); err != nil {
 		launchDir.close()
 		return err
+	}
+	if last.Cause() != "" {
+		launchDir.close()
+		last.Exit = ptr(2)
+		r.stop(verdict.Inconclusive, "launch exited 2")
+		return r.save()
+	}
+	if readErr != nil {
+		launchDir.close()
+		return readErr
 	}
 	var launched map[string]any
 	if json.Unmarshal(data, &launched) != nil {
@@ -365,25 +383,6 @@ func (r *Run) drive(p Plan) error {
 		launchDir.close()
 		r.stop(verdict.Inconclusive, "launch printed no JSON object with an 'instance'")
 		return nil
-	}
-	// A secret only a decoded value shows, such as a project pattern anchored to a whole value,
-	// ends the launch as a scanned one does: the instance is not recorded, and cleanup finds it by
-	// the run's label.
-	_, hidden, err := redactValue(launched, r.patterns)
-	if err != nil {
-		launchDir.close()
-		return err
-	}
-	if hidden {
-		if err = replaceWholeIn(launchDir, "stdout"); err != nil {
-			launchDir.close()
-			return err
-		}
-		launchDir.close()
-		last := &r.record.Frame[len(r.record.Frame)-1]
-		last.Leak, last.Exit = "stdout", ptr(2)
-		r.stop(verdict.Inconclusive, "launch exited 2")
-		return r.save()
 	}
 	launchDir.close()
 	r.record.Instance = instance
@@ -467,6 +466,10 @@ func (r *Run) words(p Plan) error {
 // test build sets it (faults.go), to change what a concurrent process can change in that window.
 var wordFault func(evidence string)
 
+// scannedFault, when set, runs once a word's evidence was scanned, before its report is read again.
+// Only the test build sets it (faults.go), to change what a concurrent process can change then.
+var scannedFault func(evidence string)
+
 func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord, error) {
 	evName := fmt.Sprintf("%02d-%s", index, step.Word.Name)
 	evidence := filepath.Join(r.record.Dir, evName)
@@ -507,15 +510,15 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 	}
 	// The word may have taken the owner's access to the run directory away; verilex owns it.
 	r.dir.restoreOwnerAccess()
-	lingering := errors.Is(err, errLeftover)
-	if err != nil && !lingering {
+	lingering, exitErr := errors.Is(err, errLeftover), err
+	if err != nil && !lingering && !errors.Is(err, errExitUnsaved) {
 		return WordRecord{}, err
 	}
 	// The report is judged as the word wrote it, because redacting two secret keys alike would
-	// drop a value; redactJudgment keeps every secret out of what is recorded. If the evidence
+	// drop a value; redactReport keeps every secret out of what is recorded. If the evidence
 	// directory or any ancestor was swapped, stdout is not trusted as the word's report.
 	pathOK := evDir.verify() == nil
-	var written, stdout []byte
+	var written, report []byte
 	var stdoutErr error
 	if code != nil && pathOK && !refused {
 		// A link, or a log the word closed or removed, is not its report, and neither is one that
@@ -537,27 +540,25 @@ func (r *Run) word(index int, step dictionary.Step, states []string) (WordRecord
 		failure, _ := unreadable(unread(stdoutErr))
 		found.unreadEntry("stdout", failure)
 	}
-	if code != nil && len(written) > 0 {
-		if stdout, err = evDir.readFileNoFollow("stdout"); err != nil {
-			failure, _ := unreadable(unread(err))
-			found.unreadEntry("stdout", failure)
-			// A secret that only a decoded value shows is then judged from the report as written.
-			if stdout = nil; !errors.Is(err, errLink) {
-				stdout = written
+	if scannedFault != nil {
+		scannedFault(evDir.path)
+	}
+	// A secret that only a decoded value shows also counts in a report verilex could not judge.
+	if len(written) > 0 || stdoutErr != nil {
+		if report, err = readReport(evDir); err != nil {
+			if stdoutErr == nil || !errors.Is(err, fs.ErrPermission) && !errors.Is(err, fs.ErrNotExist) {
+				failure, _ := unreadable(unread(err))
+				found.unreadEntry("stdout", failure)
+			}
+			if stdoutErr == nil && !errors.Is(err, errLink) {
+				report = written
 			}
 		}
 	}
-	hidden, err := redactJudgment(&judged, stdout, evDir, r.patterns)
-	if err != nil {
-		if errors.Is(err, errLink) {
-			found.unreadEntry("stdout", "")
-		} else {
-			return WordRecord{}, err
-		}
+	if err = redactReport(&judged, report, evDir, r.patterns, &found); err != nil {
+		return WordRecord{}, err
 	}
-	if hidden && found.Leak == "" {
-		found.Leak = "stdout"
-	}
+	found.exitUnsaved(exitErr)
 	if (!pathOK || evDir.verify() != nil) && found.Unread == "" {
 		found.Unread = evName
 	}
@@ -595,7 +596,8 @@ func (r *Run) runFrame(step, label string) (Frame, *dirFD, error) {
 	r.stepIDs[evName] = evDir.id
 	code, err := executeIn([]string{r.project.Frame(step)}, evDir, environment(r.project, &r.record, evidence, r.record.pycache(), r.env), frameTimeout, "", false)
 	r.dir.restoreOwnerAccess()
-	if err != nil {
+	exitErr := err
+	if err != nil && !errors.Is(err, errExitUnsaved) {
 		evDir.close()
 		return Frame{}, nil, err
 	}
@@ -605,6 +607,7 @@ func (r *Run) runFrame(step, label string) (Frame, *dirFD, error) {
 		evDir.close()
 		return f, nil, err
 	}
+	f.exitUnsaved(exitErr)
 	if evDir.verify() != nil && f.Unread == "" {
 		f.Unread = evName
 	}
@@ -723,6 +726,7 @@ func cleanupIn(project dictionary.Project, record *Record, runDir *dirFD, stepID
 		case !errors.Is(openErr, fs.ErrNotExist):
 			return openErr
 		}
+		prior = prior.withLeak(heldCause(record, record.Run, "cleanup"))
 		// Evidence verilex cannot read is a cause too, and this teardown may remove it.
 		if err := holdCause(record, runDir, record.Run, "cleanup", prior, Scan{}); err != nil {
 			return err
@@ -796,7 +800,8 @@ func cleanupIn(project dictionary.Project, record *Record, runDir *dirFD, stepID
 	if errors.Is(err, errRecordRefused) {
 		code, err = ptr(2), nil
 	}
-	if err != nil {
+	exitErr := err
+	if err != nil && !errors.Is(err, errExitUnsaved) {
 		return err
 	}
 	f := Frame{Step: "cleanup", Exit: code, Evidence: evidence}
@@ -820,14 +825,12 @@ func cleanupIn(project dictionary.Project, record *Record, runDir *dirFD, stepID
 		if evDir.verify() != nil && f.Unread == "" {
 			f.Unread = evName
 		}
+		f.exitUnsaved(exitErr)
 	}
-	if f.Cause() == "" {
-		for _, h := range record.Held {
-			if h.Run == record.Run && h.Step == "cleanup" && h.Cause() != "" {
-				f.Scan = h.Scan
-				break
-			}
-		}
+	if held := heldCause(record, record.Run, "cleanup"); f.Cause() == "" {
+		f.Scan = held
+	} else {
+		f.Scan = f.withLeak(held)
 	}
 	if f.Cause() != "" && code != nil && *code == 0 {
 		f.Exit = ptr(2)
@@ -1053,7 +1056,7 @@ func rescanFramesIn(record *Record, runDir *dirFD, stepIDs map[string]dirID, pat
 					return false, err
 				}
 			}
-			if found.Cause() != "" {
+			if found = found.withLeak(stored, earlierCause); found.Cause() != "" {
 				if fresh == "" {
 					fresh = found.Cause()
 				}
@@ -1209,6 +1212,16 @@ func holdLeak(record *Record, runDir *dirFD, run, step string, over Scan) func(S
 	return func(found Scan) error {
 		return holdCause(record, runDir, run, step, found, over)
 	}
+}
+
+// heldCause is the cause the record holds for the run's frame step, if any.
+func heldCause(record *Record, run, step string) Scan {
+	for _, h := range record.Held {
+		if h.Run == run && h.Step == step && h.Cause() != "" {
+			return h.Scan
+		}
+	}
+	return Scan{}
 }
 
 // holdCause holds found as the leak of the run's frame step, over the cause that frame step's

@@ -222,6 +222,22 @@ chmod 000 "$VERILEX_EVIDENCE/stdout"
 	})
 }
 
+// A secret only decoding shows is also found in a launch report that is no object with an instance,
+// which verilex cannot use (issue #300).
+func TestASecretInAnUnusableLaunchReportIsNamed(t *testing.T) {
+	t.Parallel()
+	root := product(t)
+	setPatterns(t, root, `^hunter2$`)
+	edit(t, filepath.Join(root, ".verilex", "frame", "launch"), `{"instance": {"store": str(store)}}`, `["hunter2"]`)
+	done := verilex(t, root, nil, "run", "store-open")
+	equal(t, done.code, 2)
+	record := lastRun(t, root)
+	equal(t, record.Frame[0].Leak, "stdout")
+	equal(t, read(t, filepath.Join(record.Frame[0].Evidence, "stdout")), "[redacted]")
+	equal(t, stores(t, root), []string{})
+	noSecret(t, root, done, "hunter2")
+}
+
 // reopened checks that path is still closed, as the step left it, and holds only the marker.
 func reopened(t *testing.T, path string) {
 	t.Helper()

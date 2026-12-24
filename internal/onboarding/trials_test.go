@@ -119,7 +119,7 @@ result("pass"`, 1)), 0755); err != nil {
 	})
 	t.Chdir(root)
 	// The scratch home keeps a verilex that ignores VERILEX_HOME out of the developer's own state folder.
-	for key, value := range map[string]string{"HOME": filepath.Join(base, "user-home"), "VERILEX_LEDGER": "", "VERILEX_USAGE_LEDGER": "", "HIDDEN_OUT": out, "VERILEX_HOME": filepath.Join(base, "state"), "TALLY_STORES": filepath.Join(base, "stores"), "XDG_CONFIG_HOME": filepath.Join(base, "config")} {
+	for key, value := range map[string]string{"HOME": filepath.Join(base, "user-home"), "TALLY_DEFECT": "", "VERILEX_LEDGER": "", "VERILEX_USAGE_LEDGER": "", "HIDDEN_OUT": out, "VERILEX_HOME": filepath.Join(base, "state"), "TALLY_STORES": filepath.Join(base, "stores"), "XDG_CONFIG_HOME": filepath.Join(base, "config")} {
 		t.Setenv(key, value)
 	}
 	return root, out

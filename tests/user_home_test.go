@@ -1,7 +1,9 @@
 package tests
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -28,6 +30,22 @@ func isolateUser(dir string) error {
 			}
 		}
 	}
+	// python3 may be a version manager's shim that finds its Python below the real home, such as asdf's,
+	// so the interpreter it runs comes first on PATH.
+	out, err := exec.Command("python3", "-c", "import sys; print(sys.executable)").Output()
+	if err != nil {
+		return fmt.Errorf("find python3: %w", err)
+	}
+	bin := filepath.Join(home, "bin")
+	if err = os.Mkdir(bin, 0o700); err != nil {
+		return err
+	}
+	if err = os.Symlink(strings.TrimSpace(string(out)), filepath.Join(bin, "python3")); err != nil {
+		return err
+	}
+	if err = os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH")); err != nil {
+		return err
+	}
 	return os.Setenv("HOME", home)
 }
 
@@ -42,6 +60,7 @@ func TestDefaultStateHomeIsAScratchFolder(t *testing.T) {
 	if home != filepath.Join(workRoot, "user-home") {
 		t.Fatalf("the tests run verilex with the home %s, which is not their own scratch folder", home)
 	}
+	t.Cleanup(func() { os.RemoveAll(filepath.Join(home, ".local")) }) // so -count=2 counts only its own run
 	root := product(t)
 	// verilex reads an empty VERILEX_HOME as unset.
 	equal(t, verilex(t, root, map[string]string{"VERILEX_HOME": ""}, "run", "store-open").code, 0)

@@ -9,6 +9,7 @@ cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
 pids=()
 cleanup() {
+  trap '' HUP INT TERM # a second signal must not cut the removal short
   local pid
   for pid in ${pids[@]+"${pids[@]}"}; do
     kill "$pid" 2>/dev/null || true
@@ -138,12 +139,14 @@ set -m
 canary cancel &
 set +m
 cancel=$!
+pids+=("$cancel") # so cleanup stops it when this script is cancelled
 until compgen -G "$work/cancel/tmp/*/home/*/runs/*/01-*" >/dev/null || ! kill -0 "$cancel" 2>/dev/null; do sleep 0.1; done
 kill -TERM -- "-$cancel" 2>/dev/null || :
 sleep 0.01
 kill -TERM -- "-$cancel" 2>/dev/null || :
 code=0
 wait "$cancel" || code=$?
+sleep 5 # a word that was not killed makes the folder again
 left="$(ls -A "$work/cancel/tmp")"
 if [ "$code" -ne 143 ] || [ -n "$left" ]; then
   echo "FAIL cancel: want exit 143 and an empty TMPDIR, got exit $code and '$left':"

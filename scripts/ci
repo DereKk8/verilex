@@ -229,7 +229,7 @@ canary_cancel() {
 canary_cleanup() {
   trap '' HUP INT TERM
   if [ -n "$canary_live" ] && [ -n "${!:-}" ] && ! stop_job "$!"; then
-    echo "canary: remove $canary_state yourself if it is still there" >&2
+    echo "canary: remove $canary_state yourself if it is still there" >&2 || : # a closed terminal refuses the text
     remove_temp "$canary_state" || :
     return
   fi
@@ -240,7 +240,7 @@ canary_job() (
   mkdir "$state/driver" "$state/tmp"
   # Everything the canary makes stays in its state, also go's build folders and the verilex-cleanup-*
   # folder where verilex records a cleanup whose run folder is gone: it describes an instance in this state.
-  export TMPDIR="$state/tmp"
+  export TMPDIR="$state/tmp" GOTMPDIR="$state/tmp"
   git archive "$canary_driver" | tar -x -C "$state/driver"
   (cd "$state/driver" && go build -o "$state/verilex" ./cmd/verilex)
   # Python keeps its bytecode out of the checkout, so a planted .pyc can never stand in for a word's source.

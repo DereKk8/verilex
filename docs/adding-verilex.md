@@ -4,7 +4,7 @@
 
 ```tree
 .verilex/
-  config.yaml        `project: <name>`; optional `secret_patterns: [<regex>, ...]`, each matching a whole secret, which verilex replaces with `[redacted]` (a pattern that matches no text replaces the whole file, and any whole name it matches, with `[redacted]`); optional `skills: [<dir>, ...]` (default `.cursor/skills`, `.claude/skills`, `.agents/skills`)
+  config.yaml        `project: <name>`; optional `secret_patterns: [<regex>, ...]`, each matching a whole secret, which verilex replaces with `[redacted]` (a pattern that matches no text replaces the whole file, and any whole name it matches, with `[redacted]`; a pattern reads a file whole, so it scans only files of at most 16 MiB, and a larger evidence file makes the word `inconclusive`); optional `skills: [<dir>, ...]` (default `.cursor/skills`, `.claude/skills`, `.agents/skills`)
   frame/
     launch           prints `{"instance": <anything>}` on stdout
     doctor           exits 0 when the instance is this run's and healthy

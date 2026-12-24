@@ -1,0 +1,165 @@
+{
+ "version": 1,
+ "summary": "Fixes the leftovers of issues #291 and #293 in tests, test helpers, the canary scripts and the verify-verilex notes.",
+ "files": [
+  {
+   "path": ".cursor/skills/verify-verilex/features/self.md",
+   "summary": "Gives the documented cancel checks an end when the canary stops before its first word.",
+   "annotations": [
+    {
+     "newRange": [
+      37,
+      37
+     ],
+     "summary": "The documented wait loop also ends when the canary process is gone.",
+     "rationale": "The loop ran forever when no word started. In a clone without origin/main, main's command was still looping at 20 s and this one ended in 1.2 s, 3 trials each.",
+     "author": "fm/verilex-issue-291"
+    },
+    {
+     "newRange": [
+      39,
+      39
+     ],
+     "summary": "The closed-terminal check says what a loop of more than 2 minutes means.",
+     "rationale": "That command has no $p to test, so the text gives the limit. The sentence itself was not driven.",
+     "author": "fm/verilex-issue-291"
+    }
+   ]
+  },
+  {
+   "path": ".cursor/skills/verify-verilex/scripts/kill-when",
+   "summary": "Leaves a pipe that is already at FILE unopened.",
+   "annotations": [
+    {
+     "newRange": [
+      41,
+      44
+     ],
+     "summary": "holds() checks for a regular file before it opens FILE.",
+     "rationale": "Opening a pipe releases its blocked writer. O_NONBLOCK stays for a pipe that takes the file's place between check and open. Writer released on main, still blocked here, 3 trials each. No Go test asserts this.",
+     "author": "fm/verilex-issue-291"
+    }
+   ]
+  },
+  {
+   "path": "agent/user_home_test.go",
+   "summary": "Keeps python3 usable under the scratch home and lets the home test repeat.",
+   "annotations": [
+    {
+     "newRange": [
+      32,
+      47
+     ],
+     "summary": "isolateUser links the interpreter that python3 runs first on PATH.",
+     "rationale": "Because isolateUser hides ~/.tool-versions and ~/.asdf, an asdf shim cannot find its Python and every Python word exits 126. Checked with real asdf 0.20.2: main failed and this branch passed in all 12 pairs. A Python inside a virtual environment is unverified.",
+     "author": "fm/verilex-issue-291"
+    },
+    {
+     "newRange": [
+      63,
+      63
+     ],
+     "summary": "The home test removes its state folder when it ends.",
+     "rationale": "Without the removal, a second pass in one process counts the first pass's run. -count=2 and -cpu 1,2 failed on main and passed here, 2 trials each.",
+     "author": "fm/verilex-issue-291"
+    }
+   ]
+  },
+  {
+   "path": "internal/onboarding/trials_test.go",
+   "summary": "Clears TALLY_DEFECT for the trial tests.",
+   "annotations": [
+    {
+     "newRange": [
+      122,
+      122
+     ],
+     "summary": "The test environment sets TALLY_DEFECT to empty.",
+     "rationale": "An exported TALLY_DEFECT planted a defect in the trial's product. With it exported, the package failed on main and passed here, 3 trials each.",
+     "author": "fm/verilex-issue-291"
+    }
+   ]
+  },
+  {
+   "path": "scripts/canary-guards",
+   "summary": "Cleans up fully when it is cancelled, and makes the cancel case see surviving words.",
+   "annotations": [
+    {
+     "newRange": [
+      12,
+      12
+     ],
+     "summary": "cleanup ignores HUP, INT and TERM.",
+     "rationale": "A closed terminal can send two HUPs, and the second one ended the removal. Two HUPs 50 ms apart left the folder on main in 3 of 3 and here in 0 of 3.",
+     "author": "fm/verilex-issue-291"
+    },
+    {
+     "newRange": [
+      142,
+      142
+     ],
+     "summary": "The script adds the cancel canary to the processes that cleanup stops.",
+     "rationale": "The cancel canary has its own process group, so a cancel of this script missed it and it ran on for about 50 s. It is added after every expect call, so collect's indexes still match.",
+     "author": "fm/verilex-issue-291"
+    },
+    {
+     "newRange": [
+      149,
+      149
+     ],
+     "summary": "The cancel case waits 5 seconds before it looks at TMPDIR.",
+     "rationale": "A surviving word writes the folder again only after a moment. With scripts/ci of b4dbf2e, the old guard passed 3 of 3 and this guard failed 3 of 3. It adds 5 s to the step.",
+     "author": "fm/verilex-issue-291"
+    }
+   ]
+  },
+  {
+   "path": "scripts/ci",
+   "summary": "Finishes the canary's removal without a terminal and keeps Go's build folders in its state.",
+   "annotations": [
+    {
+     "newRange": [
+      232,
+      232
+     ],
+     "summary": "canary_cleanup continues when the warning cannot be written.",
+     "rationale": "Under set -e a closed terminal made echo fail and end the cleanup before remove_temp. With a failing ps, main kept 27 MB and this branch ran the removal, 3 trials each.",
+     "author": "fm/verilex-issue-291"
+    },
+    {
+     "newRange": [
+      243,
+      243
+     ],
+     "summary": "canary_job points GOTMPDIR at the canary's own folder.",
+     "rationale": "go prefers GOTMPDIR over TMPDIR, so a cancel left go-build* in the caller's folder. Seen on main in 3 of 3 and here in 0 of 3.",
+     "author": "fm/verilex-issue-291"
+    }
+   ]
+  },
+  {
+   "path": "tests/user_home_test.go",
+   "summary": "Keeps python3 usable under the scratch home and lets the home test repeat.",
+   "annotations": [
+    {
+     "newRange": [
+      33,
+      48
+     ],
+     "summary": "isolateUser links the interpreter that python3 runs first on PATH.",
+     "rationale": "Because isolateUser hides ~/.tool-versions and ~/.asdf, an asdf shim cannot find its Python and every Python word exits 126. Checked with real asdf 0.20.2: main failed and this branch passed in all 12 pairs. A Python inside a virtual environment is unverified.",
+     "author": "fm/verilex-issue-291"
+    },
+    {
+     "newRange": [
+      63,
+      63
+     ],
+     "summary": "The home test removes its state folder when it ends.",
+     "rationale": "Without the removal, a second pass in one process counts the first pass's run. -count=2 and -cpu 1,2 failed on main and passed here, 2 trials each.",
+     "author": "fm/verilex-issue-291"
+    }
+   ]
+  }
+ ]
+}

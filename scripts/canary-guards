@@ -48,10 +48,12 @@ copy() {
   GIT_DIR="$dir/git" GIT_WORK_TREE="$dir/tree" git read-tree HEAD
 }
 
-# canary <case>: run the real step in the copy; its output goes to <case>.log.
+# canary <case>: become the real step in the copy; its output goes to <case>.log. Start it with &, so $! is the step.
 canary() {
   local dir="$work/$1"
-  (cd "$dir/tree" && GIT_DIR="$dir/git" GIT_WORK_TREE="$dir/tree" TMPDIR="$dir/tmp" scripts/ci canary) > "$dir.log" 2>&1
+  cd "$dir/tree"
+  export GIT_DIR="$dir/git" GIT_WORK_TREE="$dir/tree" TMPDIR="$dir/tmp"
+  exec scripts/ci canary > "$dir.log" 2>&1
 }
 
 failed=0
@@ -129,6 +131,27 @@ plant "$work/store-tmpdir/tree/tests/fixtures/tally/.verilex/frame/launch" "$sto
   '    store = Path(tempfile.gettempdir()) / f"tally-{run}"'
 plant "$work/store-tmpdir/tree/internal/runner/runner.go" "$cleanup_frame" '[]string{"true"}'
 expect store-tmpdir fails "not directly under TALLY_STORES"
+
+# A cancelled CI job: TERM, doubled as npm or timeout does, reaches the step's process group once a word runs.
+copy cancel
+set -m
+canary cancel &
+set +m
+cancel=$!
+until compgen -G "$work/cancel/tmp/*/home/*/runs/*/01-*" >/dev/null || ! kill -0 "$cancel" 2>/dev/null; do sleep 0.1; done
+kill -TERM -- "-$cancel" 2>/dev/null || :
+sleep 0.01
+kill -TERM -- "-$cancel" 2>/dev/null || :
+code=0
+wait "$cancel" || code=$?
+left="$(ls -A "$work/cancel/tmp")"
+if [ "$code" -ne 143 ] || [ -n "$left" ]; then
+  echo "FAIL cancel: want exit 143 and an empty TMPDIR, got exit $code and '$left':"
+  sed 's/^/  /' "$work/cancel.log"
+  failed=1
+else
+  echo "ok   cancel"
+fi
 
 collect
 [ "$failed" -eq 0 ] || { echo "canary-guards: a guard failed; reproduce with scripts/canary-guards"; exit 1; }

@@ -57,7 +57,7 @@ const (
 	// context is how far before the place where its search goes on a built-in pattern can read:
 	// the longest escape tokenStart looks back over, or the letters of keyLine.
 	context = 16
-	// projectCap is the largest text a project pattern scans. A project pattern can depend on the
+	// projectCap is the largest file a project pattern scans. A project pattern can depend on the
 	// whole text, so it never runs in windows.
 	projectCap = 16 << 20
 )
@@ -75,16 +75,18 @@ type builtin struct {
 }
 
 // secrets is what the scan looks for: the built-in patterns, which it finds in a text of any size,
-// and a project's, which run on a whole text of at most projectCap bytes.
+// and a project's, which run on a whole text of at most limit bytes.
 type secrets struct {
 	builtin []builtin
 	project []*regexp2.Regexp
 	// window is how many runes the built-in patterns read at once.
 	window int
+	// limit is projectCap for a file, and the text's own length for one already in memory.
+	limit int64
 }
 
 func patterns(project dictionary.Project) (secrets, error) {
-	s := secrets{project: project.SecretPatterns, window: window}
+	s := secrets{project: project.SecretPatterns, window: window, limit: projectCap}
 	for _, parts := range builtinParts {
 		b, err := builtin{}, error(nil)
 		compile := func(pattern string) *regexp2.Regexp {
@@ -108,9 +110,9 @@ func patterns(project dictionary.Project) (secrets, error) {
 }
 
 // tooLarge reports whether a text of n bytes is too large for the project patterns.
-func (s secrets) tooLarge(n int64) bool { return len(s.project) > 0 && n > projectCap }
+func (s secrets) tooLarge(n int64) bool { return len(s.project) > 0 && n > s.limit }
 
-// unchecked names the project patterns a text over projectCap is not scanned for, by their place
+// unchecked names the project patterns a file over projectCap is not scanned for, by their place
 // in secret_patterns: a pattern may be the secret itself, written literally.
 func (s secrets) unchecked() string {
 	name := "project secret_patterns[0]"
@@ -129,7 +131,7 @@ type finding struct {
 	// whole is a secret whose extent is unknown: a project pattern match of no text, or a text that
 	// changed after the scan found a secret in it.
 	whole bool
-	// large is a text over projectCap, which the project patterns did not scan.
+	// large is a file over projectCap, which the project patterns did not scan.
 	large bool
 	// size and sum are the length and SHA-256 of the bytes the scan read: every pattern read the
 	// same ones, and a rewrite copies no other byte.
@@ -530,14 +532,15 @@ func (d *decoder) next() (rune, int64, error) {
 }
 
 // redact returns data with every secret pattern match replaced, or nil when nothing matched. A
-// match of no text marks a secret whose extent is unknown, so the whole of data is replaced, and so
-// is data too large for the project patterns.
+// match of no text marks a secret whose extent is unknown, so the whole of data is replaced.
+// data is in memory already, so the project patterns scan it whatever its length.
 func redact(data []byte, s secrets) ([]byte, error) {
-	f, err := s.find(bytes.NewReader(data), int64(len(data)))
-	if err != nil || !f.found() && !f.large {
+	s.limit = int64(len(data))
+	f, err := s.find(bytes.NewReader(data), s.limit)
+	if err != nil || !f.found() {
 		return nil, err
 	}
-	if f.whole || f.large {
+	if f.whole {
 		return []byte(redacted), nil
 	}
 	clean := &bytes.Buffer{}

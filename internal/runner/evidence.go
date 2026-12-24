@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"unicode/utf8"
 
 	"github.com/DereKk8/verilex/internal/verdict"
 	"golang.org/x/sys/unix"
@@ -463,16 +462,10 @@ func replaceWholeIn(dir *dirFD, name string) error {
 }
 
 // redactValue returns a decoded JSON value with every pattern match in its strings and keys
-// replaced, and whether anything matched. A string of more runes than the project patterns'
-// cap is replaced too, without counting as a match: only a stdout over the cap, which the scan
-// named, decodes to one. Its length in bytes is no such sign, because decoding turns each byte
-// that is not UTF-8 into the three bytes of U+FFFD.
+// replaced, and whether anything matched.
 func redactValue(v any, patterns secrets) (any, bool, error) {
 	switch v := v.(type) {
 	case string:
-		if patterns.tooLarge(int64(utf8.RuneCountInString(v))) {
-			return redacted, false, nil
-		}
 		clean, err := redact([]byte(v), patterns)
 		if err != nil || clean == nil {
 			return v, false, err

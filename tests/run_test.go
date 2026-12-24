@@ -584,23 +584,33 @@ echo '{"verdict": "pass", "observation": "fine"}'
 }
 
 // A file over the 16 MiB cap is not scanned for the project's patterns, so the word is
-// inconclusive with the file, the pattern and the cap named, and a reported value over the cap
-// is not recorded (issue #177).
+// inconclusive with the file, the pattern and the cap named. The cap is for files: a reported
+// value is in memory already, so a secret in one over the cap is a leak in stdout, whichever file
+// is over the cap too (issue #177).
 func TestEvidenceOverTheCapIsNotScannedForProjectPatterns(t *testing.T) {
-	root := product(t)
-	write(t, filepath.Join(root, ".verilex", "config.yaml"), "project: tally\nsecret_patterns: ['NEVER-[0-9]+']\n", 0644)
-	addWord(t, root, "store-glanced", `yes 'log line' | head -c 17000000 > "$VERILEX_EVIDENCE/big.log"
-printf '{"verdict": "pass", "observation": "'
+	big := `yes 'log line' | head -c 17000000 > "$VERILEX_EVIDENCE/big.log"
+`
+	for _, c := range []struct{ name, report, reason string }{
+		{"file", `echo '{"verdict": "pass", "observation": "fine"}'
+`, "cannot scan evidence big.log for project secret_patterns[0]: over the 16 MiB cap"},
+		{"file and value", `printf '{"verdict": "pass", "observation": "'
 yes 'NEVER-1' | head -c 17000000 | tr '\n' ' '
 printf '"}\n'
-`)
-	done := verilex(t, root, nil, "run", "store-open | store-glanced")
-	equal(t, done.code, 2)
-	reason := `cannot scan evidence big.log for project secret_patterns[0]: over the 16 MiB cap`
-	word := lastRun(t, root).Words[1]
-	equal(t, word.Reason, any(reason))
-	equal(t, word.Observation, any("[redacted]"))
-	contains(t, done.stdout, "  inconclusive  store-glanced: "+reason+"\n")
+`, "secret pattern in evidence stdout"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := product(t)
+			write(t, filepath.Join(root, ".verilex", "config.yaml"), "project: tally\nsecret_patterns: ['NEVER-[0-9]+']\n", 0644)
+			addWord(t, root, "store-glanced", big+c.report)
+			done := verilex(t, root, nil, "run", "store-open | store-glanced")
+			equal(t, done.code, 2)
+			contains(t, done.stdout, "  inconclusive  store-glanced: "+c.reason+"\n")
+			word := lastRun(t, root).Words[1]
+			equal(t, word.Reason, any(c.reason))
+			observation, _ := word.Observation.(string)
+			equal(t, strings.Contains(observation+read(t, filepath.Join(word.Evidence, "stdout")), "NEVER-"), false)
+		})
+	}
 }
 
 // The over-cap reason names a project pattern by its place in the list, because a pattern may be

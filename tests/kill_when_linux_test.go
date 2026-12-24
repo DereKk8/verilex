@@ -158,3 +158,25 @@ func TestKillWhenDoesNotBlockWhenItsFileTurnsIntoAPipe(t *testing.T) {
 	}
 	equal(t, helper.out.String(), "kill-when: verilex ended before the text appeared\n")
 }
+
+// kill-when never opens a pipe that is already at its FILE, because that would release the pipe's writer. Issue #291.
+func TestKillWhenDoesNotReleaseAPipesWriter(t *testing.T) {
+	root, s := product(t), newKillSession(t)
+	file := filepath.Join(t.TempDir(), "log")
+	if err := syscall.Mkfifo(file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writer := startChild(t, exec.Command("sh", "-c", `echo data > "$1"`, "sh", file))
+	helper := s.killWhen(t, file)
+	tested := s.verilex(t, root)
+	if writer.exited(3 * time.Second) {
+		t.Fatal("kill-when released the pipe's writer")
+	}
+	if err := tested.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		t.Fatal(err)
+	}
+	if !helper.exited(10 * time.Second) {
+		t.Fatal("kill-when did not end")
+	}
+	equal(t, helper.out.String(), "kill-when: verilex ended before the text appeared\n")
+}

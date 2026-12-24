@@ -3,6 +3,7 @@ package onboarding_test
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -117,9 +118,21 @@ result("pass"`, 1)), 0755); err != nil {
 			syscall.Wait4(pid, nil, 0, nil)
 		}
 	})
+	// python3 may be a version manager's shim that finds its Python below the real home, such as asdf's.
+	python, err := exec.Command("python3", "-c", "import sys; print(sys.executable)").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(base, "bin")
+	if err = os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Symlink(strings.TrimSpace(string(python)), filepath.Join(bin, "python3")); err != nil {
+		t.Fatal(err)
+	}
 	t.Chdir(root)
 	// The scratch home keeps a verilex that ignores VERILEX_HOME out of the developer's own state folder.
-	for key, value := range map[string]string{"HOME": filepath.Join(base, "user-home"), "TALLY_DEFECT": "", "VERILEX_LEDGER": "", "VERILEX_USAGE_LEDGER": "", "HIDDEN_OUT": out, "VERILEX_HOME": filepath.Join(base, "state"), "TALLY_STORES": filepath.Join(base, "stores"), "XDG_CONFIG_HOME": filepath.Join(base, "config")} {
+	for key, value := range map[string]string{"HOME": filepath.Join(base, "user-home"), "PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH"), "TALLY_DEFECT": "", "TALLY_SIMULATE_LOCK": "", "TALLY_ADOPT_STORE": "", "VERILEX_LEDGER": "", "VERILEX_USAGE_LEDGER": "", "HIDDEN_OUT": out, "VERILEX_HOME": filepath.Join(base, "state"), "TALLY_STORES": filepath.Join(base, "stores"), "XDG_CONFIG_HOME": filepath.Join(base, "config")} {
 		t.Setenv(key, value)
 	}
 	return root, out

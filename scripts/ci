@@ -217,17 +217,18 @@ canary() {
   wait "$!" || code=$?
   canary_live=""
   canary_cleanup
-  trap - EXIT HUP INT TERM
+  trap - EXIT HUP INT TERM PIPE
   return "$code"
 }
 # A second signal must not cut the removal short, so signals are ignored before the EXIT trap starts:
-# a closed terminal sends two HUPs, and a signal inside that trap would end it.
+# a closed terminal sends two HUPs, and a signal inside that trap would end it. PIPE is one of them: the
+# reader of the output, such as tee, may have died of the same signal, and bash itself writes about killed jobs.
 canary_cancel() {
-  trap '' HUP INT TERM
+  trap '' HUP INT TERM PIPE
   exit "$1"
 }
 canary_cleanup() {
-  trap '' HUP INT TERM
+  trap '' HUP INT TERM PIPE
   if [ -n "$canary_live" ] && [ -n "${!:-}" ] && ! stop_job "$!"; then
     echo "canary: remove $canary_state yourself if it is still there" >&2 || : # a closed terminal refuses the text
     remove_temp "$canary_state" || :

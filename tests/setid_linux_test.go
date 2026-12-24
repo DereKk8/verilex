@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/DereKk8/verilex/internal/dictionary"
+	"github.com/DereKk8/verilex/internal/report"
 )
 
 // A set-group-ID file runs as its group only when exec honours the bit: with group execute set,
@@ -69,7 +70,7 @@ func TestSetIDThatExecIgnoresNeverReusesGreen(t *testing.T) {
 	// it, and neither does a green recorded under a tracer. Issues #192 (S2) and #209.
 	t.Run("traced", func(t *testing.T) {
 		seeded()
-		want := "plan: skip 0, run 3; item-stored apple: word files: verilex is traced, so it cannot tell whether exec applies the set-ID bits of " + run + "\n"
+		want := "plan: skip 0, run 3; " + report.OneLine("item-stored apple: word files: verilex is traced, so it cannot tell whether exec applies the set-ID bits of "+run) + "\n"
 		for range 2 {
 			cmd, _, _ := command(root, nil, "run", chain)
 			if _, stderr, err := traced(t, cmd); err != nil {

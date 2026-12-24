@@ -234,8 +234,11 @@ func TestUnreadableLedgerRunsLive(t *testing.T) {
 	}
 	write(t, passesDir, "not a directory\n", 0600)
 	done := plan(t, root, chain)
-	contains(t, done.stdout, "plan: skip 0, run 3; the ledger is unreadable: open "+passesDir+string(filepath.Separator))
-	contains(t, done.stdout, ": not a directory\n")
+	contains(t, done.stdout, "plan: skip 0, run 3; the ledger is unreadable: open ")
+	// The text output cuts a long path, so the path and its error are read from the JSON.
+	full := plan(t, root, chain, "--json").stdout
+	contains(t, full, "the ledger is unreadable: open "+passesDir+string(filepath.Separator))
+	contains(t, full, ": not a directory")
 	_, record := runJSON(t, root, nil, chain)
 	equal(t, *record.Verdict, "green")
 	ranLive(t, record)

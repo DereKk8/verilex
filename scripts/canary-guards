@@ -134,13 +134,28 @@ plant "$work/store-tmpdir/tree/internal/runner/runner.go" "$cleanup_frame" '[]st
 expect store-tmpdir fails "not directly under TALLY_STORES"
 
 # A cancelled CI job: TERM, doubled as npm or timeout does, reaches the step's process group once a word runs.
+# Its output goes to a pipe whose reader dies first, as tee does in `scripts/ci canary 2>&1 | tee log`. The ps that
+# looks for survivors fails once, as when the second signal ends it, so the step waits and bash always writes "Killed".
 copy cancel
+mkdir "$work/bin"
+cat > "$work/bin/ps" <<SH
+#!/bin/sh
+if [ "\$*" = "-Ao pid=,stat=" ] && mkdir "$work/ps-failed" 2>/dev/null; then exit 1; fi
+exec "$(command -v ps)" "\$@"
+SH
+chmod +x "$work/bin/ps"
+mkfifo "$work/cancel.log"
+cat "$work/cancel.log" > "$work/cancel.out" &
+reader=$!
+pids+=("$reader")
 set -m
-canary cancel &
+PATH="$work/bin:$PATH" canary cancel &
 set +m
 cancel=$!
 pids+=("$cancel") # so cleanup stops it when this script is cancelled
 until compgen -G "$work/cancel/tmp/*/home/*/runs/*/01-*" >/dev/null || ! kill -0 "$cancel" 2>/dev/null; do sleep 0.1; done
+kill "$reader" 2>/dev/null || :
+wait "$reader" || :
 kill -TERM -- "-$cancel" 2>/dev/null || :
 sleep 0.01
 kill -TERM -- "-$cancel" 2>/dev/null || :
@@ -148,9 +163,9 @@ code=0
 wait "$cancel" || code=$?
 sleep 5 # a word that was not killed makes the folder again
 left="$(ls -A "$work/cancel/tmp")"
-if [ "$code" -ne 143 ] || [ -n "$left" ]; then
-  echo "FAIL cancel: want exit 143 and an empty TMPDIR, got exit $code and '$left':"
-  sed 's/^/  /' "$work/cancel.log"
+if [ "$code" -ne 143 ] || [ -n "$left" ] || [ ! -d "$work/ps-failed" ]; then
+  echo "FAIL cancel: want exit 143, an empty TMPDIR and one failed ps, got exit $code and '$left':"
+  sed 's/^/  /' "$work/cancel.out"
   failed=1
 else
   echo "ok   cancel"

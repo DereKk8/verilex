@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/DereKk8/verilex/internal/glob"
+	"github.com/DereKk8/verilex/internal/report"
 	"github.com/DereKk8/verilex/internal/runner"
 )
 
@@ -118,7 +119,7 @@ func TestQuietOutputShowsVerdictThenFailuresOnly(t *testing.T) {
 		done := verilex(t, root, map[string]string{"TALLY_SIMULATE_LOCK": "1"}, "run", chain)
 		record := lastRun(t, root)
 		equal(t, done.stdout, "inconclusive: 1 inconclusive, 2 not run; run "+record.Run+"\n"+
-			"  inconclusive  store-open: "+record.Words[0].Reason.(string)+"\n"+
+			"  inconclusive  store-open: "+report.OneLine(record.Words[0].Reason.(string))+"\n"+
 			"    evidence: "+record.Words[0].Evidence+"\n"+
 			"    verify skill: verify-tally/features/store.md#store-open\n")
 	})

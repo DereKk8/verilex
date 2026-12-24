@@ -64,6 +64,11 @@ func TestMain(m *testing.M) {
 	}
 	build(agentBin, "./agent/cmd/verilex-agent")
 	build(coreBin, "./cmd/verilex")
+	if err = isolateUser(dir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.RemoveAll(dir)
+		os.Exit(1)
+	}
 	if _, err = exec.LookPath(sandboxTool()); err != nil {
 		fmt.Fprintf(os.Stderr, "the agent tests run each brain in the launcher's sandbox and need %s on PATH\n", sandboxTool())
 		os.RemoveAll(dir)
@@ -390,6 +395,7 @@ func TestBoundaryPassesOnThisRepoAndFailsOnAHarnessNameOrImport(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command("go", "run", filepath.Join(repo, "scripts", "boundary.go"), root)
 		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "HOME="+realHome)
 		out, err := cmd.CombinedOutput()
 		if exit, ok := err.(*exec.ExitError); ok {
 			return string(out), exit.ExitCode()

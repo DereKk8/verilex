@@ -256,6 +256,7 @@ func failSyscall(t *testing.T, base string) {
 		return
 	}
 	build := exec.Command("go", "build", "-o", out, "./testdata/failsyscall")
+	build.Env = append(os.Environ(), "HOME="+realHome)
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the seccomp wrapper: %v\n%s", err, output)
 	}

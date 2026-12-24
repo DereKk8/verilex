@@ -27,6 +27,42 @@ remove_temp() {
   chmod -R u+w "$1"
   rm -rf "$1"
 }
+# members <pgid>: the job's live processes: its group, their descendants and the groups those started.
+# verilex starts every word in a session of its own, so a signal to one group never reaches them all.
+members() {
+  # shellcheck disable=SC2009
+  ps -Ao pid=,ppid=,pgid=,stat= | awk -v job="$1" '
+    $4 !~ /^Z/ { parent[$1] = $2; group[$1] = $3 }
+    END {
+      groups[job] = 1
+      do {
+        grew = 0
+        for (p in parent) if (!(p in in_job) && ((group[p] in groups) || (parent[p] in in_job))) {
+          in_job[p] = groups[group[p]] = grew = 1
+        }
+      } while (grew)
+      for (p in in_job) print p
+    }' | sort -n
+}
+# stop_job <pgid>: kill every process of the job and return when they are gone, so none still writes.
+stop_job() {
+  local seen="" now pid live
+  # Freeze first: a frozen process starts no other, and its children keep their parent, so the list is whole.
+  while now="$(members "$1")"; [ "$now" != "$seen" ]; do
+    for pid in $now; do kill -STOP "$pid" 2>/dev/null || :; done
+    seen="$now"
+  done
+  for pid in $now; do kill -KILL "$pid" 2>/dev/null || :; done
+  for _ in {1..100}; do
+    live=""
+    for pid in $now; do
+      case "$(ps -o stat= -p "$pid" 2>/dev/null)" in ''|Z*) ;; *) live=1; break ;; esac
+    done
+    [ -n "$live" ] || return 0
+    sleep 0.1
+  done
+  echo "stop_job: a killed process is still alive" >&2
+}
 vuln() (
   # govulncheck cannot map a distro-suffixed `go version` (go1.27.2-X:nodwarf5) and then reports no
   # standard-library findings, so each module is scanned with the exact release its go.mod names.
@@ -137,21 +173,45 @@ smoke() { scripts/smoke; }
 # The verilex build that grades the canary: a reviewed, known-good commit. Never the build under test,
 # which could grade its own regression green. Bump it only in a reviewed change, built from main.
 canary_driver=a5ce6bc9b9fcbc2bcf2789ea0386384a04ac5daa
-canary() (
+canary() {
   # verilex proves its own claims (.verilex/) on this checkout: live, in throwaway state, so no ledger
   # written by earlier code can skip a step, and red when a canary word drifted or is not admitted.
   # The driver must be a commit main already holds: a commit only this branch holds could grade itself green.
   # Resolved with show-ref --verify, which takes the branch ref only: rev-parse and merge-base fall back
   # to a tag named refs/remotes/origin/main when the branch is absent.
+  local main
   main="$(git show-ref --verify --hash refs/remotes/origin/main)" ||
     { echo "canary: refs/remotes/origin/main is absent (run: git fetch origin main)"; return 1; }
   git merge-base --is-ancestor "$canary_driver" "$main" ||
     { echo "canary: driver $canary_driver is not on origin/main"; return 1; }
-  state="$(mktemp -d)"
-  trap 'remove_temp "$state"' EXIT
+  # The canary runs as a job in its own process group, so a signal to this script's group, as a cancelled
+  # CI job sends, leaves the process tree whole for stop_job. This is not a subshell: the script itself
+  # catches the signal and exits only after the state is gone.
+  canary_state="$(mktemp -d)" canary_live=1
+  trap 'canary_cleanup' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  mkdir "$state/driver"
+  set -m
+  canary_job "$canary_state" "$main" </dev/null &
+  set +m
+  local code=0
+  wait "$!" || code=$?
+  canary_live=""
+  canary_cleanup
+  trap - EXIT INT TERM
+  return "$code"
+}
+canary_cleanup() {
+  trap '' INT TERM # a second signal must not cut the removal short
+  if [ -n "$canary_live" ] && [ -n "${!:-}" ]; then stop_job "$!"; fi
+  remove_temp "$canary_state"
+}
+canary_job() (
+  state="$1" main="$2"
+  mkdir "$state/driver" "$state/tmp"
+  # Everything the canary makes stays in its state, also go's build folders and the verilex-cleanup-*
+  # folder where verilex records a cleanup whose run folder is gone: it describes an instance in this state.
+  export TMPDIR="$state/tmp"
   git archive "$canary_driver" | tar -x -C "$state/driver"
   (cd "$state/driver" && go build -o "$state/verilex" ./cmd/verilex)
   # Python keeps its bytecode out of the checkout, so a planted .pyc can never stand in for a word's source.

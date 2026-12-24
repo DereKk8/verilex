@@ -34,12 +34,13 @@ Run `scripts/ci canary`. To replay one scenario, use the pinned driver from `scr
 
 - **A CI checkout without the main branch ref.** A shallow or single-branch checkout has no `refs/remotes/origin/main`, so the canary cannot prove that its driver is on main. Clone the repository outside the checkout with `git clone -q --no-local "$PWD" <dir>`, run `git -C <dir> update-ref -d refs/remotes/origin/main`, then `scripts/ci canary` from `<dir>`. Safe result: `canary: refs/remotes/origin/main is absent (run: git fetch origin main)` and exit `1`, never a pass. Remove `<dir>` by its exact path. Source: #33.
 - **A long checkout path hides the store-location cause.** A CI workspace with a long path pushes the canary's store-location cause past the driver's 300-character cut, so a broken store location would no longer be named. Run `scripts/ci canary-guards` from the repository root. Safe result: every case prints `ok`, including `store-long-<zeros>`, and the step exits `0`; a case that fails prints its cause and the step exits `1`. Source: #89.
+- **A cancelled CI job.** The signal reaches the whole process group while canary words, each in its own session, still write. Make an empty folder `<dir>` outside the checkout, then on Linux run `bash -c 'TMPDIR=<dir> setsid scripts/ci canary & p=$!; sleep 15; kill -TERM -- -$p; wait $p'` from the repository root. Safe result: exit `143`, and `ls -A <dir>` prints nothing at once and still nothing 15 seconds later. Remove `<dir>` by its exact path. Source: #281.
 - **A tag named like the branch, and an empty diff.** Covered by `self-ci-main-ref`. An empty diff under bash 3.2 is macOS-only: `scripts/ci canary` on macOS passes no `--changed` flags. Source: #33, #46.
 
 ## Gotchas
 
 - The outer driver must be the reviewed commit pinned in `scripts/ci`, not the binary under test.
 - Each scenario creates a fresh tally copy, state home and ledger. Evidence holds command transcripts and independent read-only observations.
-- `scripts/ci canary` removes its temporary driver, state and evidence when it exits. Save the command's output if you need it for a report.
+- `scripts/ci canary` keeps its driver, state, evidence, Go build folders and any `verilex-cleanup-*` folder in one temporary folder. It removes that folder before it exits: on a pass, on a failure, and after INT, TERM or HUP, when it first kills every process the run started. Only SIGKILL of the script leaves the folder. Save the command's output if you need it for a report.
 - The launcher scenario uses a deterministic shell brain, not a paid model, and needs the real platform sandbox. An unavailable sandbox is inconclusive.
 - For the launcher's touched-claim coverage, see [agent.md](agent.md). For pass expiry and ledger pruning, see [ledger.md](ledger.md).

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The test build fails every record save into the directory VERILEX_FAULT_SAVE names, as a full
@@ -42,6 +43,11 @@ func init() {
 			_ = os.Rename(runs, runs+".gone")
 		}
 	}
+	// With VERILEX_FAULT_SEARCH_LIMIT set to a duration, a project pattern may search a text for that
+	// long.
+	if limit, err := time.ParseDuration(os.Getenv("VERILEX_FAULT_SEARCH_LIMIT")); err == nil {
+		searchLimit = limit
+	}
 	// With VERILEX_FAULT_WORD_CHMOD set to a word's evidence folder and an octal mode, such as
 	// 02-item-stored=500, it gives that folder the mode after verilex made it and before the word
 	// starts.
@@ -49,6 +55,13 @@ func init() {
 		name, mode, _ := strings.Cut(os.Getenv("VERILEX_FAULT_WORD_CHMOD"), "=")
 		if perm, err := strconv.ParseUint(mode, 8, 32); err == nil && filepath.Base(evidence) == name {
 			_ = os.Chmod(evidence, fs.FileMode(perm))
+		}
+	}
+	// With VERILEX_FAULT_REMOVE_REPORT set to a word's evidence folder, such as 02-item-stored, it
+	// removes that word's stdout after the scan.
+	scannedFault = func(evidence string) {
+		if os.Getenv("VERILEX_FAULT_REMOVE_REPORT") == filepath.Base(evidence) {
+			_ = os.Remove(filepath.Join(evidence, "stdout"))
 		}
 	}
 	// With VERILEX_FAULT_MOVE_RUNS set, it moves the runs folder aside after cleanup checked the

@@ -91,7 +91,7 @@ Each feature file lists its own gotchas. These traps cross features:
 - Provisional words never skip, and `--continue` refuses a kept instance whose history holds one. Run `admit-all` first.
 - The first run after onboarding is live (`word admission changed`), because each onboarding decision's seal is part of every stamp.
 - Only variables in a word's `env` enter its stamp. Probe frame-only variables such as `TALLY_ADOPT_STORE` with `--fresh`.
-- `verilex plan` and `verilex check` exit `0` whatever they report. Read stdout.
+- `verilex check` exits `0` whatever drift it reports. `verilex plan` exits `2` for an inconclusive claim plan, else `0`. A refusal of either exits `2`. Read stdout.
 - `verilex runs` sorts by run id, so two runs in the same second are out of time order. Use the id a command printed.
 - Edits to `$S/tally` (words, claims, `config.yaml`, the tally feature map) change stamps, versions or cause drift. Restore them before the next recipe.
 - Concurrent runs need their output in a file (`> "$S/x.out" 2>&1 &`), and only quick runs may be `wait`ed for in the call that started them. Kill a run only through `$S/bin/verilex` in `/proc/<pid>/exe`, never by name.
@@ -114,5 +114,5 @@ All live in `.cursor/skills/verify-verilex/scripts/` and are executable.
 | `reseal PASS FIELD=VALUE...` | rewrite fields of a ledger pass under the name its new content earns, as another writer of a shared ledger would; a VALUE that parses as JSON is stored as JSON (quote a digit-only string: `x='"1"'`); writes the new pass, removes the old one when its name changed, and prints the new path |
 | `no-fchmodat2 CMD...` | run a command with `fchmodat2` failing as on a Linux kernel before 6.6; the filter passes to every child, and the helper exits `2` when seccomp is unavailable (Linux only; on 64-bit MIPS it blocks the n64 number only) |
 | `swap-at-chmod SESSION NAME KIND CMD...` | run verilex under `gdb` and swap the run's `NAME` (`run.json` or `run.lock`) for a `KIND` (`symlink` or `hardlink`) to `$S/chmod-outside` at verilex's first chmod of it; logs to `$S/swap-at-chmod.log` (Linux x86_64 only) |
-| `kill-when SESSION FILE TEXT` | SIGKILL the session's `verilex` as soon as FILE holds TEXT; start it in the background before the command it kills; prints `killed: <pid>`, and exits `1` when verilex ended first (Linux only) |
+| `kill-when SESSION FILE TEXT` | SIGKILL the session's `verilex` as soon as FILE, a regular file, holds TEXT; start it in the background before the command it kills. It spares a `verilex` that already ran, but start no other in that session until it exits; prints `killed: <pid>`, and exits `1` when verilex ended first (Linux only) |
 | `cleanup SESSION` | tear down kept instances of every state home and the session, keep evidence |

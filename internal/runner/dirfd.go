@@ -32,7 +32,7 @@ var errLink error = linkErr{}
 type linkOnPathErr struct{ path string }
 
 func (e linkOnPathErr) Error() string {
-	return e.path + " is a link, and verilex does not follow links on its state path; set VERILEX_HOME to the real folder"
+	return e.path + " is a link, and verilex does not follow links on its state path; put the real folder back in its place, or use a path without links"
 }
 func (linkOnPathErr) Unwrap() error { return errLink }
 

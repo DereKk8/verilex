@@ -33,7 +33,8 @@
 
 - Build `verilex-agent` from `./agent/cmd/verilex-agent` and put it on `PATH`. On Linux, install `bwrap` and allow it user namespaces ([Sandbox](../../../../docs/sandbox.md)). macOS uses the built-in `sandbox-exec`.
 - Pass `--ticket`, or `--intent` or `--diff`, plus `--brain` for a stub executable or `--allow-harness` for a configured harness. An intent also needs a judge: `--judge` for an executable, or `--allow-harness` for the built-in claude judge.
-- Read the JSON verdict on stdout. Exit `0` is green, `1` is red, `2` is inconclusive or refused; stderr says `verilex-agent: inconclusive:` or `verilex-agent: refused:`.
+- Read the JSON verdict on stdout. Pass `--text` for the verdict line, followed by any coverage gaps. Exit `0` is green, `1` is red, `2` is inconclusive or refused; stderr says `verilex-agent: inconclusive:` or `verilex-agent: refused:`.
+- Pass `--suggest` to ask the brain for extra claims before it runs verilex. The run prompt lists those claims as suggestions. The requested claims and diff still set the required coverage.
 - Pass `--keep-work` to keep the run directory. stderr then ends with `verilex-agent: run files kept in <R>`. `<R>/brain/home` is the brain's `HOME`, `<R>/log/verilex.log` lists each verilex command the brain sent, and `<R>/log/egress.log` lists each network request.
 
 ## Driving it with vx
@@ -65,6 +66,19 @@ EOF
 
 - **Verdict.** Run `"$S/vx" agent-verdict verilex-agent $A --home "$S/agent-home" --brain "$S/brain" --intent 'prove a stored apple is listed' --effort low --keep-work`. Exit `0`. Stdout is one JSON object whose `format` is `verilex-claim-run-1`, `verdict` is `green` and `run` is `<A>`. It does not contain `BRAIN SAYS`. stderr names `<R>`.
 - **Verdict, second view.** Run `"$S/vx" agent-verdict-record python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["verdict"], r["run"], r["ticket"]["harness"], r["ticket"]["model"])' "$S/agent-home/tally/runs/<A>/run.json"`. It prints `green <A> stub stub`. `"$S/vx" agent-verilex-log cat "<R>/log/verilex.log"` holds one line, `<time> verilex --project <S>/tally run --no-chain --ticket <R>/ticket.yaml --json --claim item-listed -> exit 0`.
+- **Text verdict and suggestions.** Write the following as executable `$S/brain-suggest`.
+
+  ```sh
+  #!/bin/sh
+  if [ "$VERILEX_AGENT_PHASE" = suggest ]; then
+    printf '%s\n' '{"claims":["item-added"]}'
+    exit 0
+  fi
+  cp "$VERILEX_AGENT_PROMPT" "$HOME/prompt"
+  verilex run --claim store-opened
+  ```
+
+  Run `"$S/vx" agent-suggest-text verilex-agent $A --home "$S/agent-suggest-home" --brain "$S/brain-suggest" --intent 'prove the store opens' --suggest --text --keep-work`. Expect exit `0` and one line, `green; run <RUN>`. Run `"$S/vx" agent-suggest-prompt cat "<R>/brain/home/prompt"` and `"$S/vx" agent-suggest-record cat "$S/agent-suggest-home/tally/runs/<RUN>/run.json"`. The prompt has `floor: store-opened` and `suggestion: item-added`. The record is green for `store-opened` and has no result for `item-added`.
 - **Skill.** Run `"$S/vx" agent-skill cat "<R>/brain/home/prompt"`. The file contains `SKILL-MARKER`, `intent: prove a stored apple is listed`, the floor lines `floor: item-listed` and `floor: item-added`, `It adds --no-chain to every verilex run and plan` and `The first case that applies decides:` with the six numbered cases of the verdict rule (`docs/verdict-rule.md`) and, last, a `# Task` section that tells the brain to prove the intent now.
 - **A diff.** Change one file every claim depends on: `printf '# changed\n' >> "$S/tally/bin/tally"`. Then `"$S/vx" agent-git-diff git diff --name-only` prints `bin/tally`.
 - **Default intent.** Write a brain that only copies the prompt, `cat > "$S/brain-intent" << 'EOF'` then the two lines `#!/bin/sh` and `cp "$VERILEX_AGENT_PROMPT" "$HOME/prompt"`, and `chmod +x "$S/brain-intent"`. Run `"$S/vx" agent-default verilex-agent $A --home "$S/agent-default-home" --brain "$S/brain-intent" --diff HEAD --keep-work`. Exit `2`, stderr `verilex-agent: inconclusive: the brain made no verilex run, so there is no verdict`, empty stdout. Run `"$S/vx" agent-default-prompt cat "<R>/brain/home/prompt"`. It contains `intent: prove nothing this change touched broke`, `diff: HEAD` and `changed: bin/tally`.

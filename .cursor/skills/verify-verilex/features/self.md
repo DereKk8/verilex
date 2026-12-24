@@ -40,5 +40,6 @@ Run `scripts/ci canary`. To replay one scenario, use the pinned driver from `scr
 
 - The outer driver must be the reviewed commit pinned in `scripts/ci`, not the binary under test.
 - Each scenario creates a fresh tally copy, state home and ledger. Evidence holds command transcripts and independent read-only observations.
+- `scripts/ci canary` removes its temporary driver, state and evidence when it exits. Save the command's output if you need it for a report.
 - The launcher scenario uses a deterministic shell brain, not a paid model, and needs the real platform sandbox. An unavailable sandbox is inconclusive.
-- These claims cover current main behavior. They do not assert admission-first binding over recent history, a touched-claim diff floor, storage-clock pruning until their fixes land.
+- For the launcher's touched-claim coverage, see [agent.md](agent.md). For pass expiry and ledger pruning, see [ledger.md](ledger.md).

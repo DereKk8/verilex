@@ -16,15 +16,18 @@ import (
 	"github.com/dlclark/regexp2"
 )
 
+// wholeTokenStart is where a token starts, as one lookbehind over a whole text.
+const wholeTokenStart = `(?:(?<![A-Za-z0-9])|(?<=%(?:25)*[0-9A-Fa-f]{2})|(?<==[0-9A-F]{2})|(?<=\\(?:[abefnrtv]|[0-7]{1,3}|x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})))`
+
 // wholeTextPatterns are the built-in patterns as one regex each, as verilex ran them on a whole
 // text before it scanned in windows: the reference a windowed scan must agree with.
 var wholeTextPatterns = []string{
 	`-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|[\s\S]*)`,
-	tokenStart + `gh[pousr]_[A-Za-z0-9]{36,}`,
-	tokenStart + `github_pat_[A-Za-z0-9_]{22,}`,
-	tokenStart + `AKIA[0-9A-Z]{16}(?![A-Za-z0-9])`,
-	tokenStart + `xox[abprs]-[A-Za-z0-9-]{10,}`,
-	tokenStart + `sk-ant-[A-Za-z0-9_-]{20,}`,
+	wholeTokenStart + `gh[pousr]_[A-Za-z0-9]{36,}`,
+	wholeTokenStart + `github_pat_[A-Za-z0-9_]{22,}`,
+	wholeTokenStart + `AKIA[0-9A-Z]{16}(?![A-Za-z0-9])`,
+	wholeTokenStart + `xox[abprs]-[A-Za-z0-9-]{10,}`,
+	wholeTokenStart + `sk-ant-[A-Za-z0-9_-]{20,}`,
 }
 
 // keyHead and keyEnd are a private key block's lines, joined at run time so no source line holds one
@@ -71,7 +74,8 @@ var fragments = []string{
 	"-----END ", "RSA ", "PRIVATE KEY", "PRIVATE KEY-----", "-----", "-", "%", "%25", "25", "2", "5",
 	"3D", "=3D", "=", `\u0067`, `\u005f`, `\u0067hp\u005f`, `\n`, `\x3d`, `\075`, `\\`, `\`,
 	`\ud83d\ude00`, `\ud83d`, `\u00e9`, `\"`, `\/`, "_", " ", "\n", "\t", `"`, "é", "\xff",
-	"\xe2\x82", "日本", ".", "/", "+",
+	"\xe2\x82", "日本", ".", "/", "+", "%" + strings.Repeat("25", 45), strings.Repeat("25", 45),
+	"-----BEGIN " + strings.Repeat("Q ", 45), "-----END " + strings.Repeat("Q ", 45),
 }
 
 func randomText(rng *rand.Rand) []byte {
@@ -112,6 +116,12 @@ func TestWindowedScanMatchesTheWholeText(t *testing.T) {
 		[]byte("Q" + strings.Repeat("25", 300) + "3Dghp_" + strings.Repeat("B", 36)),
 		[]byte("-----BEGIN " + strings.Repeat("A ", 300) + "PRIVATE KEY-----body"),
 		[]byte(keyHead + strings.Repeat("Z ", 300) + "-----END " + strings.Repeat("B", 300) + " PRIVATE KEY-----tail"),
+		[]byte("-----BEGIN " + strings.Repeat("A ", 300) + keyHead + "body" + "-----END " + strings.Repeat("B ", 300) + keyEnd + "tail"),
+		[]byte("-----BEGIN " + strings.Repeat("A ", 300) + "PRIVATE KEY----"),
+		[]byte("-----BEGIN KEY-----" + keyHead + "-----END KEY-----" + keyEnd + "tail"),
+		[]byte("%" + strings.Repeat("25", 300) + "ghp_" + strings.Repeat("B", 36)),
+		[]byte("%" + strings.Repeat("25", 300) + "5ghp_" + strings.Repeat("B", 36)),
+		[]byte("%" + strings.Repeat("25", 300) + "53Dghp_" + strings.Repeat("B", 36)),
 		[]byte(strings.Repeat(`ghp_`+strings.Repeat("C", 40)+" ", 20)),
 		[]byte(strings.Repeat("\xff", 400) + "_ghp_" + strings.Repeat("D", 40)),
 	}
@@ -158,32 +168,51 @@ func allocated(run func()) uint64 {
 	return after.TotalAlloc - before.TotalAlloc
 }
 
-// A scan's memory grows with its window, not with the evidence: a 2 MiB log with a key block that
-// never ends, so the block spans every window, and a token at the end costs less than a quarter of
-// the log to scan in windows of 16 Ki runes, where a scan of the whole text cost 13 bytes for each
-// byte of it (issue #177).
-func TestScanMemoryDoesNotGrowWithTheEvidence(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "big.log")
-	line := "2026-12-04T10:00:00Z info compiled package github.com/example/thing ok in 0.123s\n"
-	data := []byte(keyHead + "\n" + strings.Repeat(line, (2<<20)/len(line)) + "ghp_" + strings.Repeat("A", 36) + "\n")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s, err := patterns(dictionary.Project{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.window = 16 << 10
-	var found Scan
-	windowed := allocated(func() { found, err = scanPath(t, dir, s, nil) })
-	whole := allocated(func() { wholeTextRedact(t, data) })
-	t.Logf("a %d KiB log costs %d KiB in windows, %d KiB as one text", len(data)>>10, windowed>>10, whole>>10)
-	if err != nil || found.Leak != "big.log" || windowed > uint64(len(data)/4) || whole < uint64(len(data)*8) {
-		t.Fatalf("got %+v %v", found, err)
-	}
-	if clean, _ := os.ReadFile(path); string(clean) != "[redacted]" {
-		t.Fatalf("big.log holds %d bytes, want only the marker", len(clean))
+// A scan in windows of 16 Ki runes costs less than a quarter of a 2 MiB log to scan, whatever the
+// log holds, where a scan of the whole text cost 13 bytes for each byte of it (issue #177): a key
+// block that never ends, so it spans every window, and long runs of the letters a key line goes on
+// over and of the digits a URL escape repeats, alone and where a key line or an escape starts them
+// (ZT S2 of the review at 823fa2e). The token after each is still found.
+func TestScanHoldsNoLongRunWhole(t *testing.T) {
+	const size = 2 << 20
+	repeat := func(s string) string { return strings.Repeat(s, size/len(s)) }
+	token := "ghp_" + strings.Repeat("A", 36)
+	log := repeat("2026-12-04T10:00:00Z info compiled package github.com/example/thing ok in 0.123s\n")
+	for _, c := range []struct{ name, text, want string }{
+		{"key block without an end", keyHead + "\n" + log + token + "\n", redacted},
+		{"capitals", repeat("A") + "\n" + token, repeat("A") + "\n" + redacted},
+		{"spaces", repeat(" ") + token, repeat(" ") + redacted},
+		{"digit 2", repeat("2") + "\n" + token, repeat("2") + "\n" + redacted},
+		{"digit 5", repeat("5") + "\n" + token, repeat("5") + "\n" + redacted},
+		{"digits 25", repeat("25") + "\n" + token, repeat("25") + "\n" + redacted},
+		{"escape", "%" + repeat("25") + "3D" + token, "%" + repeat("25") + "3D" + redacted},
+		{"key line", "-----BEGIN " + repeat("A ") + "PRIVATE KEY-----body", redacted},
+		{"not a key line", "-----BEGIN " + repeat("A ") + "\n" + token, "-----BEGIN " + repeat("A ") + "\n" + redacted},
+		{"key end line", keyHead + "-----END " + repeat("A ") + "PRIVATE KEY-----\n" + token, redacted + "\n" + redacted},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "big.log")
+			if err := os.WriteFile(path, []byte(c.text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s, err := patterns(dictionary.Project{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.window = 16 << 10
+			var found Scan
+			cost := allocated(func() { found, err = scanPath(t, dir, s, nil) })
+			if err != nil || found.Leak != "big.log" {
+				t.Fatalf("got %+v %v", found, err)
+			}
+			if clean, _ := os.ReadFile(path); string(clean) != c.want {
+				t.Fatalf("big.log holds %d bytes, want %d", len(clean), len(c.want))
+			}
+			if cost > size/4 {
+				t.Fatalf("a %d KiB log cost %d KiB to scan, want at most %d KiB", len(c.text)>>10, cost>>10, size/4>>10)
+			}
+		})
 	}
 }
 

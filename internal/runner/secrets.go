@@ -24,16 +24,19 @@ import (
 // token starts where an identifier cannot go on: `\b` would miss one after `_` or a non-ASCII
 // letter, as in MY_ghp_... or éghp_..., and an encoded byte ends in a letter or digit: a URL
 // escape, once or more (%3D, %253D), a quoted-printable one (=3D), or a backslash escape (\n,
-// \x3d, \075, \u003c, \U0000003c).
-const tokenStart = `(?:(?<![A-Za-z0-9])|(?<=%(?:25)*[0-9A-Fa-f]{2})|(?<==[0-9A-F]{2})|(?<=\\(?:[abefnrtv]|[0-7]{1,3}|x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})))`
+// \x3d, \075, \u003c, \U0000003c). A URL escape encoded more than once is one `%` here, because
+// fill reads the '5' that ends each `%25` as another '%'.
+const tokenStart = `(?:(?<![A-Za-z0-9])|(?<=%[0-9A-Fa-f]{2})|(?<==[0-9A-F]{2})|(?<=\\(?:[abefnrtv]|[0-7]{1,3}|x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})))`
 
 // builtinParts are the built-in patterns in the parts a scan needs to find them in a text of any
 // size, one window at a time. A match starts with head, which never spans more than guard runes.
-// A token then goes on over every rune of its tail class, and a key block runs to the end of the
-// first end line after its head, or to the end of the text. As one pattern, a token is
-// head+tail+`*` and a key block is head+`(?:[\s\S]*?`+end+`|[\s\S]*)`.
+// A token then goes on over every rune of its tail class. In a key block, head and end are how its
+// first and last lines start, and each line goes on over a run of [A-Z ] that ends in keyLine; the
+// block runs to the end of the first such end line, or to the end of the text. As one pattern, a
+// token is head+tail+`*`, and a key block is
+// `-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|[\s\S]*)`.
 var builtinParts = []struct{ head, tail, end string }{
-	{head: `-----BEGIN [A-Z ]*PRIVATE KEY-----`, end: `-----END [A-Z ]*PRIVATE KEY-----`},
+	{head: `-----BEGIN `, end: `-----END `},
 	{head: tokenStart + `gh[pousr]_[A-Za-z0-9]{36}`, tail: `[A-Za-z0-9]`},
 	{head: tokenStart + `github_pat_[A-Za-z0-9_]{22}`, tail: `[A-Za-z0-9_]`},
 	{head: tokenStart + `AKIA[0-9A-Z]{16}(?![A-Za-z0-9])`},
@@ -41,16 +44,18 @@ var builtinParts = []struct{ head, tail, end string }{
 	{head: tokenStart + `sk-ant-[A-Za-z0-9_-]{20}`, tail: `[A-Za-z0-9_-]`},
 }
 
+// keyLine ends the first and the last line of a key block; its letters end the line's run of
+// [A-Z ].
+const keyLine = "PRIVATE KEY-----"
+
 const (
-	// window is about how many runes of a text a scan holds at once for the built-in patterns. It
-	// holds more only for a run of [A-Z ], or of '2' and '5', longer than a window, because a key
-	// line or a `%25` escape before a token can need such a run whole.
+	// window is about how many runes of a text a scan holds at once for the built-in patterns.
 	window = 1 << 20
-	// guard is how far past its start a built-in head attempt can read: the longest head and its
-	// lookahead, and the end of a key's [A-Z ] run, which a window always holds (see fill).
+	// guard is how far past its start a built-in head, with its lookahead, or the dashes that end
+	// a key line can reach.
 	guard = 64
-	// context is how far before its start a built-in head attempt can read, past a run of the
-	// URL escape `%25`, which a window always holds whole (see lookbehind).
+	// context is how far before the place where its search goes on a built-in pattern can read:
+	// the longest escape tokenStart looks back over, or the letters of keyLine.
 	context = 16
 	// projectCap is the largest text a project pattern scans. A project pattern can depend on the
 	// whole text, so it never runs in windows.
@@ -65,7 +70,7 @@ type builtin struct {
 	head *regexp2.Regexp
 	// tail matches the run of a token's last character class at its start, or is nil.
 	tail *regexp2.Regexp
-	// end matches a key block's end line, or is nil.
+	// end matches the start of a key block's end line, or is nil.
 	end *regexp2.Regexp
 }
 
@@ -270,14 +275,16 @@ func findWhole(data []byte, patterns []*regexp2.Regexp) ([]span, bool, error) {
 	return spans, false, nil
 }
 
-// progress is how far one built-in pattern has searched a text, in runes.
+// progress is how far one built-in pattern has searched a text.
 type progress struct {
-	// next is where its next head search starts.
-	next int64
-	// open is a match whose tail or end lies past the window; start is its first byte, and at is
-	// where its search for that tail or end goes on.
-	open      bool
-	start, at int64
+	// at is the rune where its search goes on.
+	at int64
+	// open is a match whose end is not found yet; start is its first byte.
+	open  bool
+	start int64
+	// line is a key line whose start matched and whose run of [A-Z ] goes on at at: the block's
+	// first line, or its end line when the match is open.
+	line bool
 }
 
 // findBuiltins returns where the built-in patterns match in the text d decodes, holding about
@@ -299,7 +306,11 @@ func findBuiltins(d *decoder, builtins []builtin, size, room int) ([]span, error
 			cut = hi
 		}
 		for i, b := range builtins {
-			found, err := w.search(&state[i], b, cut, d.done)
+			search := w.searchToken
+			if b.end != nil {
+				search = w.searchKey
+			}
+			found, err := search(&state[i], b, cut, d.done)
 			if err != nil {
 				return nil, err
 			}
@@ -310,11 +321,7 @@ func findBuiltins(d *decoder, builtins []builtin, size, room int) ([]span, error
 		}
 		keep := hi
 		for _, st := range state {
-			at := st.next
-			if st.open {
-				at = st.at
-			}
-			keep = min(keep, w.lookbehind(at))
+			keep = min(keep, max(w.lo, st.at-context))
 		}
 		w.drop(keep)
 	}
@@ -327,23 +334,18 @@ type runes struct {
 	offsets []int64
 	lo, end int64
 	size    int
+	// percent is how much of a `%25` escape the last rune read ends: '%', "%2", or none of it.
+	percent int
 }
 
-// fill reads runes into the window: up to size of them, or half that more than it keeps.
-// It then reads on past any run of [A-Z ], and 4 runes more, so a key head or end line that
-// starts guard runes before the end of the window is decided inside it.
+// fill reads runes into the window: up to size of them, or half that more than it keeps. It
+// reads the '5' that ends a `%25` as the '%' the escape stands for, so a token after a byte that is
+// URL-encoded any number of times starts after `%` and two hex digits, a bounded distance: in
+// `%25253Dghp_...` the token follows `%3D`. No other pattern reads that '5': it can neither be
+// part of a token or a key line, which have no '%', nor hide where a token starts.
 func (w *runes) fill(d *decoder) error {
 	limit := max(w.size, len(w.text)+w.size/2)
-	extra := -1
-	for !d.done {
-		if len(w.text) >= limit && extra < 0 {
-			if last := w.text[len(w.text)-1]; last != ' ' && (last < 'A' || last > 'Z') {
-				extra = 4
-			}
-		}
-		if extra == 0 {
-			break
-		}
+	for len(w.text) < limit {
 		r, at, err := d.next()
 		if err != nil {
 			return err
@@ -351,10 +353,17 @@ func (w *runes) fill(d *decoder) error {
 		if d.done {
 			break
 		}
-		w.text, w.offsets = append(w.text, r), append(w.offsets, at)
-		if extra > 0 {
-			extra--
+		switch {
+		case r == '%':
+			w.percent = 1
+		case w.percent == 1 && r == '2':
+			w.percent = 2
+		case w.percent == 2 && r == '5':
+			r, w.percent = '%', 1
+		default:
+			w.percent = 0
 		}
+		w.text, w.offsets = append(w.text, r), append(w.offsets, at)
 	}
 	w.end = d.at
 	return nil
@@ -368,74 +377,97 @@ func (w *runes) offset(i int64) int64 {
 	return w.end
 }
 
-// search finds the matches of one pattern that the window decides, from where st left off.
-func (w *runes) search(st *progress, b builtin, cut int64, done bool) ([]span, error) {
+// searchToken finds the matches of one token pattern that the window decides, from where st left
+// off.
+func (w *runes) searchToken(st *progress, b builtin, cut int64, done bool) ([]span, error) {
 	hi := w.lo + int64(len(w.text))
 	found := []span{}
 	for {
-		if st.open && b.tail != nil {
+		if st.open {
 			m, err := b.tail.FindRunesMatchStartingAt(w.text, int(st.at-w.lo))
 			if err != nil {
 				return nil, err
 			}
-			end := st.at
 			if m != nil {
-				end += int64(m.Length)
+				st.at += int64(m.Length)
 			}
-			if end == hi && !done {
+			if st.at == hi && !done {
 				// The token may go on past the window.
-				st.at = hi
 				return found, nil
 			}
-			found, st.open, st.next = append(found, span{st.start, w.offset(end)}), false, end
+			found, st.open = append(found, span{st.start, w.offset(st.at)}), false
 			continue
 		}
-		if st.open {
-			m, err := b.end.FindRunesMatchStartingAt(w.text, int(st.at-w.lo))
-			if err != nil {
-				return nil, err
-			}
-			if m == nil || (!done && w.lo+int64(m.Index) >= cut) {
-				if !done {
-					st.at = max(st.at, cut)
-					return found, nil
-				}
-				// A key block without an end line runs to the end of the text.
-				found, st.open, st.next = append(found, span{st.start, w.end}), false, hi
-				return found, nil
-			}
-			end := w.lo + int64(m.Index+m.Length)
-			found, st.open, st.next = append(found, span{st.start, w.offset(end)}), false, end
-			continue
-		}
-		m, err := b.head.FindRunesMatchStartingAt(w.text, int(st.next-w.lo))
+		m, err := b.head.FindRunesMatchStartingAt(w.text, int(st.at-w.lo))
 		if err != nil {
 			return nil, err
 		}
 		if m == nil || (!done && w.lo+int64(m.Index) >= cut) {
-			st.next = max(st.next, cut)
+			st.at = max(st.at, cut)
 			return found, nil
 		}
-		start, end := w.lo+int64(m.Index), w.lo+int64(m.Index+m.Length)
-		if b.tail == nil && b.end == nil {
-			found, st.next = append(found, span{w.offset(start), w.offset(end)}), end
+		st.start, st.at = w.offset(w.lo+int64(m.Index)), w.lo+int64(m.Index+m.Length)
+		if b.tail == nil {
+			found = append(found, span{st.start, w.offset(st.at)})
 			continue
 		}
-		st.open, st.start, st.at = true, w.offset(start), end
+		st.open = true
 	}
 }
 
-// lookbehind is the first rune a head search from at can read: context runes before it, and
-// further back to a rune other than '2' and '5', because `%(?:25)*` in tokenStart reads a run of
-// them whole. A run that reaches the start of the window keeps all of it.
-func (w *runes) lookbehind(at int64) int64 {
-	for i := at - 3; i >= w.lo; i-- {
-		if r := w.text[i-w.lo]; r != '2' && r != '5' {
-			return max(w.lo, min(at-context, i))
+// searchKey finds the key blocks that the window decides, from where st left off. A line that
+// starts like a key line and does not end like one holds no other line's start, because its run of
+// [A-Z ] has no dash, so the search goes on after the run.
+func (w *runes) searchKey(st *progress, b builtin, cut int64, done bool) ([]span, error) {
+	hi := w.lo + int64(len(w.text))
+	found := []span{}
+	for {
+		if st.line {
+			for st.at < hi && isKeyLetter(w.text[st.at-w.lo]) {
+				st.at++
+			}
+			if st.at >= cut && !done {
+				// The run, or the dashes after it, may go on past the window.
+				return found, nil
+			}
+			st.line = false
+			// The window holds keyLine's letters: it keeps context runes before at.
+			dashes := st.at + int64(len("-----"))
+			if dashes > hi || string(w.text[dashes-int64(len(keyLine))-w.lo:dashes-w.lo]) != keyLine {
+				continue
+			}
+			st.at = dashes
+			if st.open {
+				found = append(found, span{st.start, w.offset(st.at)})
+			}
+			st.open = !st.open
+			continue
 		}
+		start := b.head
+		if st.open {
+			start = b.end
+		}
+		m, err := start.FindRunesMatchStartingAt(w.text, int(st.at-w.lo))
+		if err != nil {
+			return nil, err
+		}
+		if m == nil || (!done && w.lo+int64(m.Index) >= cut) {
+			st.at = max(st.at, cut)
+			if st.open && done {
+				// A key block without an end line runs to the end of the text.
+				found, st.open = append(found, span{st.start, w.end}), false
+			}
+			return found, nil
+		}
+		if !st.open {
+			st.start = w.offset(w.lo + int64(m.Index))
+		}
+		st.line, st.at = true, w.lo+int64(m.Index+m.Length)
 	}
-	return w.lo
 }
+
+// isKeyLetter reports whether r is in [A-Z ], the class a key line goes on over.
+func isKeyLetter(r rune) bool { return r == ' ' || 'A' <= r && r <= 'Z' }
 
 // drop forgets the runes before keep.
 func (w *runes) drop(keep int64) {

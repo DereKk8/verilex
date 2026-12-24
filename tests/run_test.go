@@ -48,6 +48,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, string(out), err)
 		os.Exit(1)
 	}
+	if err = isolateUser(workRoot); err != nil {
+		os.RemoveAll(dir)
+		panic(err)
+	}
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

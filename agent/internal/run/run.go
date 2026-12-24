@@ -378,7 +378,7 @@ func snapshotOrNil(project string) tree.State {
 func cleanHome(px *proxy.Proxy) error {
 	out, stderr, code := px.Exec("runs", "--json")
 	if code != 0 {
-		return fmt.Errorf("verilex runs in the run's home: %s", oneLine(string(stderr)))
+		return fmt.Errorf("verilex runs in the run's home (--home sets it, not VERILEX_HOME): %s", oneLine(string(stderr)))
 	}
 	var rows []struct {
 		Run     string `json:"run"`

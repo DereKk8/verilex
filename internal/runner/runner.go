@@ -899,7 +899,7 @@ func cleanupIn(project dictionary.Project, record *Record, runDir *dirFD, stepID
 		case code == nil || *code != 0:
 			reason = what + "; cleanup exited " + exitText(code) + "; the instance may outlive the run"
 		default:
-			reason = what + "; could not create cleanup evidence folder: " + fallbackErr.Error()
+			reason = what + "; could not create cleanup evidence folder under TMPDIR: " + fallbackErr.Error()
 		}
 		record.Verdict, record.Reason = ptr(verdict.Inconclusive), ptr(reason)
 		if replaced {

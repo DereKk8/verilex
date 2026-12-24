@@ -448,6 +448,7 @@ func printHelp(name string, out io.Writer) {
 			fmt.Fprintf(out, "    %-20s%s\n", c, commands[c].help)
 		}
 		fmt.Fprint(out, "\noptions:\n  -h, --help            show this help message and exit\n  --project PROJECT     product checkout (default: cwd)\n")
+		fmt.Fprint(out, "\nenvironment:\n  VERILEX_HOME          state path for runs, ledger and usage (default: ~/.local/state/verilex)\n")
 		return
 	}
 	fmt.Fprintf(out, "\n%s\n", spec.help)

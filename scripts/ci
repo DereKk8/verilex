@@ -82,17 +82,22 @@ stop_job() {
 vuln() (
   # govulncheck cannot map a distro-suffixed `go version` (go1.27.2-X:nodwarf5) and then reports no
   # standard-library findings, so each module is scanned with the exact release its go.mod names.
-  root="go$(go mod edit -print | sed -n 's/^go //p')"
-  GOTOOLCHAIN="$root" go tool govulncheck ./...
-  # site/ keeps its own dependencies, outside go.work; the same govulncheck checks them, against
-  # the standard library of the Go its go.mod requires.
+  # `./...` lists no package of another module, so each module is scanned from its own directory, with
+  # its own dependencies (GOWORK=off). govulncheck prefers a GOVERSION in the environment, so it is cleared.
   tools="$(mktemp -d)"
   trap 'remove_temp "$tools"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  GOTOOLCHAIN="$root" go build -o "$tools" golang.org/x/vuln/cmd/govulncheck
-  site="go$(GOWORK=off go -C site mod edit -print | sed -n 's/^go //p')"
-  (cd site && GOWORK=off GOTOOLCHAIN="$site" "$tools/govulncheck" ./...)
+  root="go$(go mod edit -print | sed -n 's/^go //p')"
+  GOWORK=off GOTOOLCHAIN="$root" go build -o "$tools" golang.org/x/vuln/cmd/govulncheck
+  failed=0
+  for mod in go.mod */go.mod; do
+    dir="$(dirname "$mod")" code=0
+    release="go$(go -C "$dir" mod edit -print | sed -n 's/^go //p')"
+    (cd "$dir" && GOWORK=off GOVERSION="" GOTOOLCHAIN="$release" "$tools/govulncheck" ./...) || code=$?
+    [ "$code" = 0 ] || { echo "vuln: the scan of $mod at $release failed (exit $code; 3 is a vulnerability)"; failed=1; }
+  done
+  return "$failed"
 )
 # The secret scan: a pinned gitleaks reads each commit this branch adds over origin/main, so old history
 # never blocks a change, with the rules in .gitleaks.toml. Inline gitleaks:allow comments and .gitleaksignore

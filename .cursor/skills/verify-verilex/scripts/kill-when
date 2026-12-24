@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# verify-verilex Helper: SIGKILL every process that runs SESSION/bin/verilex as soon as FILE holds TEXT.
+# verify-verilex Helper: SIGKILL the SESSION/bin/verilex started after this helper as soon as FILE holds TEXT.
 # usage: kill-when SESSION FILE TEXT
 # Start it in the background before the command it kills: it finds the process first, so the kill
-# lands within milliseconds of the write. Linux only. Prints `killed: <pid>...` and exits 0. Exits 1
-# when the process ended first or nothing matched within 40 seconds.
+# lands within milliseconds of the write. It never kills a verilex that already ran when it started, but
+# start no other verilex in that session until it exits. FILE counts only as a regular file. Linux only.
+# Prints `killed: <pid>...` and exits 0. Exits 1 when the process ended first or nothing matched within
+# 40 seconds.
 set -euo pipefail
 [ $# -eq 3 ] || { echo "usage: kill-when SESSION FILE TEXT" >&2; exit 2; }
 [ -x "$1/bin/verilex" ] && [ -d /proc/self ] || { echo "kill-when: needs a session and Linux /proc" >&2; exit 2; }
@@ -23,7 +25,18 @@ def running(pid):
         return False
 
 
+def started(pid):
+    # Field 22 of stat, in clock ticks since boot; the name in field 2 may itself hold spaces or parentheses.
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as stat:
+            return int(stat.read().rpartition(b")")[2].split()[19])
+    except OSError:
+        return -1
+
+
 def holds():
+    if not os.path.isfile(path):  # opening a named pipe with no writer would block past the deadline
+        return False
     try:
         with open(path, "rb") as log:
             return text in log.read()
@@ -31,10 +44,10 @@ def holds():
         return False
 
 
-deadline, pids = time.monotonic() + 40, []
+deadline, pids, own = time.monotonic() + 40, [], started(os.getpid())
 while time.monotonic() < deadline:
     if not pids:
-        pids = [int(p) for p in os.listdir("/proc") if p.isdigit() and running(p)]
+        pids = [int(p) for p in os.listdir("/proc") if p.isdigit() and running(p) and started(p) >= own]
     elif holds():
         break
     elif not any(running(p) for p in pids):

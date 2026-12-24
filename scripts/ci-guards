@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Refuse coverage paths that could erase the checkout. Optional argument: CI script under test.
+# Refuse coverage paths that could erase the checkout, and scan every module for vulnerabilities.
+# Optional argument: CI script under test.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ci="${1:-scripts/ci}"
@@ -53,4 +54,49 @@ for name in dot dot-slash parent absolute alias root newline newline-parent; do
     exit 1
   fi
   echo "ok   coverage-$name: sentinels preserved"
+done
+
+# The vuln step must scan each module at the Go release its go.mod names and fail when any one is red.
+# The stand-in go builds and runs a stand-in govulncheck, which is red in a module that holds `vulnerable`.
+mkdir "$work/vuln-bin"
+cat > "$work/vuln-bin/go" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = -C ]; then cd "$2" || exit 73; shift 2; fi
+case "$*" in
+  'mod edit -print') cat go.mod ;;
+  'build -o '*' golang.org/x/vuln/cmd/govulncheck') cp "$CI_GUARD_VULNCHECK" "$3/govulncheck" ;;
+  'tool govulncheck ./...') "$CI_GUARD_VULNCHECK" ./... ;;
+  *) echo "ci-guards: unexpected go $*" >&2; exit 73 ;;
+esac
+SH
+cat > "$work/govulncheck" <<'SH'
+#!/usr/bin/env bash
+echo "scanned $(sed -n 's/^module //p' go.mod) at ${GOVERSION:-$GOTOOLCHAIN}"
+[ ! -e vulnerable ] || exit 3
+SH
+chmod +x "$work/vuln-bin/go" "$work/govulncheck"
+for red in none root agent site; do
+  tree="$work/vuln-$red"
+  mkdir -p "$tree/scripts" "$tree/agent" "$tree/site"
+  cp "$ci" "$tree/scripts/ci"
+  printf 'module root\n\ngo 1.2.3\n' > "$tree/go.mod"
+  printf 'module agent\n\ngo 1.2.4\n' > "$tree/agent/go.mod"
+  printf 'module site\n\ngo 1.2.5\n' > "$tree/site/go.mod"
+  want=1
+  case "$red" in
+    none) want=0 ;;
+    root) touch "$tree/vulnerable" ;;
+    *) touch "$tree/$red/vulnerable" ;;
+  esac
+  code=0
+  CI_GUARD_VULNCHECK="$work/govulncheck" GOVERSION=go9.9.9 PATH="$work/vuln-bin:$PATH" \
+    bash "$tree/scripts/ci" vuln > "$tree/log" 2>&1 || code=$?
+  scanned="$(grep '^scanned ' "$tree/log" | sort)" || :
+  if [ "$code" -ne "$want" ] ||
+    [ "$scanned" != $'scanned agent at go1.2.4\nscanned root at go1.2.3\nscanned site at go1.2.5' ]; then
+    echo "FAIL vuln-$red: exit $code, want $want with each module scanned at its own Go release"
+    cat "$tree/log"
+    exit 1
+  fi
+  echo "ok   vuln-$red: every module scanned, exit $code"
 done

@@ -94,5 +94,23 @@ export GH_AXI_TEST_ID=987
 if ! cmp -s "$fixtures/verilex-89-after.md" "$GH_AXI_TEST_BODY"; then
   echo 'FAIL post-update: body differs'; fails=$((fails + 1))
 fi
+# A PR URL names its own repository; anything else is refused with a reason.
+unset GH_AXI_TEST_ID
+: >"$GH_AXI_TEST_LOG"
+"$post" https://github.com/o/r/pull/45/files "$fixtures/verilex-89-after.md" >"$work/out"
+if ! grep -Fq 'repos/o/r/issues/45/comments' "$GH_AXI_TEST_LOG" ||
+  ! grep -Fq 'pr comment https://github.com/o/r/pull/45 --body-file' "$GH_AXI_TEST_LOG"; then
+  echo 'FAIL post-url: wrong target'; fails=$((fails + 1))
+fi
+if "$post" feature-branch "$fixtures/verilex-89-after.md" >"$work/out" 2>"$work/err" ||
+  ! grep -Fq 'not a PR number or a github.com PR URL' "$work/err"; then
+  echo 'FAIL post-bad-target: no reason given'; fails=$((fails + 1))
+fi
+# A failing gh-axi call shows its error, which gh-axi writes to stdout.
+printf '#!/usr/bin/env bash\necho "error: Not Found"\nexit 1\n' >"$work/bin/gh-axi"
+if "$post" 123 "$fixtures/verilex-89-after.md" >"$work/out" 2>"$work/err" ||
+  ! grep -Fq 'error: Not Found' "$work/err"; then
+  echo 'FAIL post-forge-error: error hidden'; fails=$((fails + 1))
+fi
 [ "$fails" -eq 0 ] || { echo "cold-read checks: $fails failed"; exit 1; }
 echo 'cold-read checks: ok'

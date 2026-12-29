@@ -3,7 +3,7 @@ name: pr-author-prompts
 description: "Post one `## Author prompts` comment on the PR: a self-contained paragraph on why the PR exists, then the author's own sanitized prompts that led to it; use whenever you open a PR or push to one. Asks the author once for consent and saves the answer for every repository and future session."
 ---
 
-Skill version: 1.1.1
+Skill version: 1.2.0
 
 # PR author prompts
 
@@ -117,6 +117,8 @@ Post it only through this skill's script, run from the repository root. It runs 
 ```bash
 .agents/skills/pr-author-prompts/post.sh "$PR" prompts.md
 ```
+
+`$PR` is the PR number or its full `https://github.com/OWNER/REPO/pull/NUMBER` URL.
 
 The checker refuses a missing or thin Why paragraph, one that does not start from the author, one that points at missing context, separate context blocks, numbered answer fragments and unresolved option/item labels. It also requires an action from its finite vocabulary and at least two topic words beyond shared goals. Each quote must share at least one topic word with the Why, after case folding, removing a trailing `s`, and excluding common goal words. It requires inline definitions for its known Verilex terms. Without quotes, the Why must include the exact no-prompt statement from step 2.
 
